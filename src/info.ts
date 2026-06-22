@@ -1,0 +1,34 @@
+// info.ts — the per-node static-info bundle. Direct port of Hazel's `Info.exp`
+// (src/language/statics/Info.re:35). The tree walk produces one of these per AST
+// node, keyed by node id; the editor looks up the node under the cursor and reads
+// these fields to render the inspector / squiggle / completions.
+
+import type { SchemaType, FrameType } from "./schema";
+
+/** A static-analysis mark attached to a node. Errors render as red squiggles;
+ *  `nullable-aggregation` is a Warning (the live data-swap beat: aggregating a
+ *  column that became nullable). */
+export type Mark =
+  | { kind: "expectation-mismatch"; ana: SchemaType; syn: SchemaType; hint?: string }
+  | { kind: "free-column"; name: string }
+  | { kind: "not-a-frame" }
+  | { kind: "nullable-aggregation"; column: string | null; nulls: number };
+
+/** Mirrors Info.exp. One per expression node. */
+export interface InfoExp {
+  /** Typing context Γ — the schema flowing INTO this node. Hazel: `ctx`. */
+  ctx: FrameType;
+  /** Parental type expectation (analysis). `synSwitch` means "no expectation".
+   *  This single field replaces Hazel's collapsed Syn/Ana mode (StaticsBase.re:279). */
+  ana: SchemaType;
+  /** Synthesized type of this sub-expression (forward / bottom-up). Hazel: `elab_syn_ty`. */
+  synType: SchemaType;
+  /** Type after hole-fixing: meet(ana, synType) or a fallback. Hazel: `ty`. */
+  ty: SchemaType;
+  /** Errors → squiggles. Hazel: `marks`. */
+  marks: Mark[];
+  /** Column names available in dot/[]-access position, RANKED by fit. Hazel: `dot_labels`. */
+  dotLabels: string[];
+}
+
+export type InfoMap = Map<number, InfoExp>; // node id → info. Hazel: Id.Map.t(Info.t)

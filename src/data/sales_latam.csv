@@ -1,0 +1,13 @@
+order_id,customer_email,order_date,amount_usd,region,is_refunded
+3001,ada@lovelace.io,2026-04-02,29.99,NA,false
+3002,grace@hopper.dev,2026-04-05,149.00,EU,false
+3003,alan@turing.uk,2026-04-08,8.50,APAC,true
+3004,katherine@johnson.gov,2026-04-11,-45.00,LATAM,true
+3005,edsger@dijkstra.nl,2026-04-14,42.00,EU,false
+3006,donald@knuth.edu,2026-04-17,1024.00,LATAM,false
+3007,barbara@liskov.edu,2026-04-20,73.25,NA,false
+3008,john@mccarthy.ai,2026-04-23,5.00,EU,false
+3009,claude@shannon.net,2026-04-26,310.10,APAC,false
+3010,margaret@hamilton.space,2026-04-29,88.88,LATAM,false
+3011,tim@berners.org,2026-05-01,12.00,NA,false
+3012,dennis@ritchie.c,2026-05-04,640.00,APAC,false

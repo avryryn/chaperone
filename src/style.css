@@ -1,0 +1,246 @@
+/* Intentionally minimal — the visual interest lives in the cursor inspector
+   (Phase E), not the chrome. One column: a thin toolbar over a full editor. */
+
+:root {
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  display: grid;
+  grid-template-columns: 1fr 360px; /* editor | result rail */
+  grid-template-rows: auto 1fr; /* toolbar spans both columns, then content */
+  font-family: var(--mono);
+  color: #1c1c1c;
+  background: #fff;
+}
+
+#toolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #e3e3e3;
+  font-size: 13px;
+}
+
+#toolbar label {
+  color: #666;
+}
+
+#toolbar select {
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 0.15rem 0.3rem;
+}
+
+#editor {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0; /* let Monaco shrink inside its grid cell */
+}
+
+/* The live result pane — a persistent right rail beside the editor (NOT at the
+   cursor; the cursor inspector stays), so it sits next to the code at the top.
+   Re-rendered every keystroke and every data swap. */
+#result-pane {
+  grid-column: 2;
+  grid-row: 2;
+  border-left: 1px solid #e3e3e3;
+  background: #fafafa;
+  padding: 0.75rem;
+  overflow: auto;
+  font-size: 13px;
+}
+
+.result-title {
+  color: #666;
+  margin-bottom: 0.5rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+}
+
+/* The drift banner — the "what breaks" headline that appears on a data swap,
+   above the live result. Warning-toned so it reads as a flipped check, not chrome. */
+#drift-banner {
+  margin-bottom: 0.6rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid #e6c200;
+  border-left: 3px solid #e6c200;
+  border-radius: 4px;
+  background: #fff8db;
+  color: #5c4a00;
+  line-height: 1.45;
+}
+
+.drift-title {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 10px;
+  color: #8a7400;
+  margin-bottom: 0.3rem;
+}
+
+.drift-line + .drift-line {
+  margin-top: 0.2rem;
+}
+
+.drift-line code {
+  font-family: var(--mono);
+  background: rgba(0, 0, 0, 0.06);
+  padding: 0 0.2em;
+  border-radius: 2px;
+}
+
+/* Severity sets the row colour: a vanished column or a collapsed type is a hard
+   break (red); a now-nullable column is a quiet warning (amber); a change that
+   broke nothing in this code is context (muted). */
+.drift-dead {
+  color: #a01818;
+  font-weight: 500;
+}
+
+.drift-warn {
+  color: #5c4a00;
+}
+
+.drift-context {
+  color: #7a6f4a;
+}
+
+.result-table {
+  border-collapse: collapse;
+}
+
+.result-table th,
+.result-table td {
+  text-align: left;
+  padding: 1px 14px 1px 0;
+  white-space: nowrap;
+}
+
+.result-table th {
+  color: #888;
+  font-weight: 400;
+  border-bottom: 1px solid #eee;
+}
+
+/* Right-align the value column with tabular figures so digits and the ⬚ slot
+   line up — reads as a typed pipeline, not a spreadsheet. */
+.result-table th.result-num,
+.result-table td.result-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A reserved slot: the hole's value-shaped placeholder. Dashed + tinted and
+   sized to the incoming number, so before/after is ⬚ → 377.07 in ONE footprint —
+   the reader feels the slot was held open, not that the cell was empty. */
+.result-slot {
+  display: inline-block;
+  min-width: 4.5em;
+  padding: 0 0.3em;
+  border: 1px dashed #bdbdbd;
+  border-radius: 3px;
+  background: #eef1f5;
+  color: #9a9a9a;
+  text-align: right;
+}
+
+/* The verb, legible in a still: a value cell flashes once on (re)render with a
+   real number. Paired with main.ts only rewriting the pane when it changes, this
+   fires exactly on the gap→number fill and on the data-swap — the motion claim,
+   made visible. */
+@keyframes result-fill {
+  from {
+    background: #fff3bf;
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.result-table td.result-num:not(.result-gap) {
+  animation: result-fill 500ms ease-out;
+}
+
+.result-sizes,
+.result-more,
+.result-empty {
+  color: #555;
+}
+
+.result-empty {
+  color: #999;
+  font-style: italic;
+}
+
+/* The cursor context inspector — the one rich surface. A compact, ranked table
+   of live columns pinned just under the hole. */
+.inspector {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 4px 0;
+  max-width: 460px;
+  white-space: nowrap;
+  z-index: 40;
+}
+
+.insp-title {
+  padding: 2px 10px 4px;
+  color: #9aa0a6;
+  border-bottom: 1px solid #333;
+  margin-bottom: 2px;
+}
+
+.insp-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 14px;
+  padding: 1px 10px;
+  cursor: pointer; /* each row previews its result in the pane on hover */
+}
+
+.insp-row:hover {
+  background: #2a2d2e; /* the row whose result is currently previewed in the pane */
+}
+
+.insp-name {
+  color: #d4d4d4;
+}
+
+.insp-type {
+  color: #6a9955; /* the inferred type, dimmed green */
+}
+
+.insp-mark {
+  text-align: right;
+}
+
+.insp-good .insp-mark {
+  color: #4ec9b0;
+}
+
+.insp-warn .insp-mark {
+  color: #d7ba7d;
+}
+
+.insp-warn .insp-name {
+  color: #c8c8c8;
+}

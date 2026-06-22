@@ -1,0 +1,13 @@
+order_id,customer_email,order_date,amount_usd,region,is_refunded
+1001,ada@lovelace.io,2026-01-04,19.99,NA,false
+1002,grace@hopper.dev,2026-01-05,149.00,EU,false
+1003,alan@turing.uk,2026-01-07,8.50,APAC,true
+1004,katherine@johnson.gov,2026-01-09,249.95,NA,false
+1005,edsger@dijkstra.nl,2026-01-12,42.00,EU,false
+1006,donald@knuth.edu,2026-01-15,1024.00,APAC,false
+1007,barbara@liskov.edu,2026-01-18,73.25,NA,true
+1008,john@mccarthy.ai,2026-01-21,5.00,EU,false
+1009,claude@shannon.net,2026-01-24,310.10,APAC,false
+1010,margaret@hamilton.space,2026-01-27,88.88,NA,false
+1011,tim@berners.org,2026-01-29,12.00,EU,true
+1012,dennis@ritchie.c,2026-01-31,640.00,APAC,false

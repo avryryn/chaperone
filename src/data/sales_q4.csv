@@ -1,0 +1,13 @@
+order_id,customer_email,order_date,amount_usd,region,is_refunded
+2001,ada@lovelace.io,2026-10-02,29.99,NA,false
+2002,grace@hopper.dev,2026-10-05,,EU,true
+2003,alan@turing.uk,2026-10-08,8.50,NA,false
+2004,katherine@johnson.gov,2026-10-11,,NA,true
+2005,edsger@dijkstra.nl,2026-10-14,42.00,EU,false
+2006,donald@knuth.edu,2026-10-17,1024.00,EU,false
+2007,barbara@liskov.edu,2026-10-20,,NA,true
+2008,john@mccarthy.ai,2026-10-23,5.00,EU,false
+2009,claude@shannon.net,2026-10-26,310.10,NA,false
+2010,margaret@hamilton.space,2026-10-29,88.88,EU,false
+2011,tim@berners.org,2026-11-01,12.00,NA,false
+2012,dennis@ritchie.c,2026-11-04,640.00,EU,false

@@ -1,0 +1,13 @@
+order_id,customer_email,order_date,amount_usd,region,is_refunded
+4001,ada@lovelace.io,2026-07-02,29.99,NA,false
+4002,grace@hopper.dev,2026-07-05,n/a,EU,false
+4003,alan@turing.uk,2026-07-08,8.50,APAC,true
+4004,katherine@johnson.gov,2026-07-11,249.95,NA,false
+4005,edsger@dijkstra.nl,2026-07-14,42.00,EU,false
+4006,donald@knuth.edu,2026-07-17,pending,APAC,false
+4007,barbara@liskov.edu,2026-07-20,73.25,NA,true
+4008,john@mccarthy.ai,2026-07-23,5.00,EU,false
+4009,claude@shannon.net,2026-07-26,310.10,APAC,false
+4010,margaret@hamilton.space,2026-07-29,88.88,NA,false
+4011,tim@berners.org,2026-08-01,12.00,EU,true
+4012,dennis@ritchie.c,2026-08-04,640.00,APAC,false
