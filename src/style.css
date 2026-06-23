@@ -44,6 +44,37 @@ body {
   padding: 0.15rem 0.3rem;
 }
 
+.toolbar-spacer {
+  flex: 1;
+}
+
+/* Top-level view tabs: Editor (the live app) vs Dataset (upload + preview). */
+#tabs {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.tab {
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: #666;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: #f1f1f1;
+}
+
+.tab[aria-selected="true"] {
+  color: #1c1c1c;
+  background: #ececec;
+  border-color: #d8d8d8;
+}
+
 #editor {
   grid-column: 1;
   grid-row: 2;
@@ -243,4 +274,212 @@ body {
 
 .insp-warn .insp-name {
   color: #c8c8c8;
+}
+
+/* The Dataset view — a full-width pane (spans both grid columns of the content
+   row) holding the upload control and the inferred-type preview. Hidden until
+   its tab is active; the Editor surfaces hide when it is. */
+#dataset-pane {
+  display: none;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow: auto;
+  padding: 1rem 1.25rem;
+  font-size: 13px;
+  min-width: 0;
+}
+
+body.view-dataset #editor,
+body.view-dataset #result-pane {
+  display: none;
+}
+
+body.view-dataset #dataset-pane {
+  display: block;
+}
+
+.dataset-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+#upload-button {
+  font-size: 13px;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid #d8d8d8;
+  border-radius: 4px;
+  background: #f6f6f6;
+  color: #1c1c1c;
+  cursor: pointer;
+}
+
+#upload-button:hover {
+  background: #ececec;
+}
+
+#dataset-name {
+  color: #666;
+}
+
+#dataset-error {
+  padding: 0.15rem 0.4rem;
+  border-radius: 3px;
+  background: #fdeaea;
+  color: #a01818;
+}
+
+/* The inferred-type table: column · type · the data-derived "why". */
+.prev-table {
+  border-collapse: collapse;
+  margin-bottom: 1.25rem;
+}
+
+.prev-table th,
+.prev-table td {
+  text-align: left;
+  padding: 2px 24px 2px 0;
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.prev-table th {
+  color: #888;
+  font-weight: 400;
+  border-bottom: 1px solid #eee;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+}
+
+.prev-type {
+  color: #2f7d33; /* the inferred type, the surface's accent */
+}
+
+.prev-why {
+  color: #888;
+}
+
+.prev-sample-title {
+  color: #666;
+  margin-bottom: 0.4rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+}
+
+/* The type cell is a button that unfolds the derivation ("how?") panel. */
+.prev-type {
+  cursor: pointer;
+}
+
+.prev-arrow {
+  display: inline-block;
+  width: 0.9em;
+  color: #999;
+}
+
+.prev-row.prev-open .prev-type {
+  font-weight: 600;
+}
+
+/* The inline derivation panel: the detector cascade + stat facts for one column,
+   unfolded as a full-width row under it. */
+.deriv-row > td {
+  padding: 0.1rem 0 0.8rem;
+}
+
+.deriv {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid #cfcfcf;
+  background: #f4f5f7;
+  border-radius: 0 4px 4px 0;
+  max-width: 640px;
+}
+
+.deriv-head {
+  color: #666;
+  margin-bottom: 0.4rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+}
+
+.deriv-head code {
+  text-transform: none;
+  letter-spacing: 0;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 0 0.25em;
+  border-radius: 2px;
+}
+
+/* Each cascade rung / fact: glyph · detector name · evidence-or-reason. */
+.deriv-step,
+.deriv-fact {
+  display: grid;
+  grid-template-columns: 1.2em 6em 1fr;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 1px 0.3rem;
+  border-radius: 3px;
+}
+
+.deriv-step:hover,
+.deriv-fact:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.deriv-glyph {
+  text-align: center;
+}
+
+.deriv-name {
+  color: #444;
+}
+
+.deriv-detail {
+  color: #777;
+}
+
+.deriv-winner .deriv-glyph,
+.deriv-winner .deriv-name {
+  color: #2f7d33;
+}
+
+.deriv-winner .deriv-name {
+  font-weight: 600;
+}
+
+.deriv-rejected .deriv-glyph {
+  color: #c0392b;
+}
+
+.deriv-skip {
+  color: #aaa;
+  font-size: 12px;
+  padding: 2px 0.3rem;
+}
+
+.deriv-facts {
+  margin-top: 0.4rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid #e3e3e3;
+}
+
+.deriv-fact .deriv-glyph {
+  color: #999;
+}
+
+/* The payoff: hovering a step/fact glows the exact sample cells it points at —
+   justifying cells amber, the breaking cell red. */
+.prev-sample td.cell-highlight {
+  background: #fff3bf;
+  box-shadow: inset 0 0 0 1px #e6c200;
+}
+
+.prev-sample td.cell-culprit {
+  background: #fde0dc;
+  box-shadow: inset 0 0 0 1px #c0392b;
+  color: #a01818;
 }
