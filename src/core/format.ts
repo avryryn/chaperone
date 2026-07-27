@@ -30,8 +30,10 @@ export function elemLabel(e: ElemType): string {
   }
 }
 
-/** A nullable column is suffixed with `?` (so `amount_usd : Currency[USD]?`). */
+/** A nullable column is suffixed with `?` (so `amount_usd : Currency[USD]?`).
+ *  An unknown elem stays a bare `?` — `??` would read as a double question. */
 export function columnLabel(c: ColumnType): string {
+  if (c.elem.kind === "unknown") return "?";
   return elemLabel(c.elem) + (c.nullable ? "?" : "");
 }
 

@@ -6,13 +6,13 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadCSV } from "./infer";
-import { parse } from "./parse";
-import { evalProgram, type Value } from "./eval";
-import { renderResult } from "./result";
+import { loadCSV } from "../core/infer";
+import { parse } from "../core/parse";
+import { evalProgram, type Value } from "../core/eval";
+import { renderResult } from "../ui/result";
 
 const read = (name: string) =>
-  readFileSync(fileURLToPath(new URL(`./data/${name}`, import.meta.url)), "utf8");
+  readFileSync(fileURLToPath(new URL(`../data/${name}`, import.meta.url)), "utf8");
 const DATA = new Map([["sales.csv", loadCSV(read("sales.csv"))]]);
 const render = (src: string) => renderResult(evalProgram(parse(src), DATA).last);
 

@@ -6,14 +6,14 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { inferFrameFromCSV } from "./infer";
-import { parse, exprNodes, type Expr } from "./parse";
-import { buildInfoMap } from "./statics";
-import type { InfoExp } from "./info";
-import { isNumericElem } from "./schema";
+import { inferFrameFromCSV } from "../core/infer";
+import { parse, exprNodes, type Expr } from "../core/parse";
+import { buildInfoMap } from "../core/statics";
+import type { InfoExp } from "../core/info";
+import { isNumericElem } from "../core/schema";
 
 const read = (name: string) =>
-  readFileSync(fileURLToPath(new URL(`./data/${name}`, import.meta.url)), "utf8");
+  readFileSync(fileURLToPath(new URL(`../data/${name}`, import.meta.url)), "utf8");
 
 const FRAMES = new Map([
   ["sales.csv", inferFrameFromCSV(read("sales.csv"))],
@@ -35,6 +35,7 @@ function analyze(src: string) {
     str: (value: string) => nodes.find((n) => n.kind === "str" && n.value === value)!,
     hole: () => nodes.find((n) => n.kind === "hole")!,
     sum: () => nodes.find((n) => n.kind === "call" && n.method === "sum")!,
+    groupby: () => nodes.find((n) => n.kind === "call" && n.method === "groupby")!,
     infoOf,
   };
 }
@@ -69,21 +70,44 @@ describe("amount_usd into .sum() — no complaint", () => {
   });
 });
 
-describe("groupby key ranking (categoricals/dates over unique keys)", () => {
+describe("groupby key ranking (low cardinality over unique columns)", () => {
   const a = analyze(SETUP + `monthly = df.groupby()`);
   const labels = a.infoOf(a.hole()).dotLabels;
 
-  it("ranks region and order_date first", () => {
-    expect(labels.slice(0, 2)).toEqual(["region", "order_date"]);
+  it("ranks the columns that actually repeat first (region, is_refunded)", () => {
+    // order_date is typed Date but is 12-of-12 distinct in sales.csv, so it
+    // ranks with the unique keys — cardinality outranks the elem kind.
+    expect(labels.slice(0, 2)).toEqual(["region", "is_refunded"]);
   });
 
-  it("ranks the unique key + high-cardinality email last", () => {
+  it("ranks the unique key, email, and all-distinct date last", () => {
     expect(labels.indexOf("region")).toBeLessThan(labels.indexOf("order_id"));
     expect(labels.indexOf("region")).toBeLessThan(labels.indexOf("customer_email"));
+    expect(labels.indexOf("region")).toBeLessThan(labels.indexOf("order_date"));
   });
 
   it("the hole expects a column name", () => {
     expect(a.infoOf(a.hole()).ana.kind).toBe("column-name");
+  });
+});
+
+describe("a typed high-cardinality groupby key keeps its warning", () => {
+  it("groupby('order_id') carries a high-cardinality-key mark on the call", () => {
+    // The inspector says "⚠ high cardinality" while the hole is open; typing
+    // the bad candidate must not silently dismiss that judgment.
+    const a = analyze(SETUP + `monthly = df.groupby("order_id")`);
+    const call = a.infoOf(a.groupby());
+    expect(call.marks).toContainEqual({
+      kind: "high-cardinality-key",
+      column: "order_id",
+      cardinality: 12,
+      rows: 12,
+    });
+  });
+
+  it("groupby('region') carries no such mark", () => {
+    const a = analyze(SETUP + `monthly = df.groupby("region")`);
+    expect(a.infoOf(a.groupby()).marks).toEqual([]);
   });
 });
 

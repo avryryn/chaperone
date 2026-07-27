@@ -3,16 +3,25 @@
 // Categorical plus nullability & cardinality. This is what makes the hole
 // feedback worth having — see notes/hazel-statics.md and the seed's type table.
 //
-// Detectors run most-specific-first; the first that accepts every non-null
-// value in the column wins. Everything here is pure (text → FrameType), so the
-// editor can re-run it on a data swap without side effects.
+// Detectors run as a fixed-priority cascade — refinements tried before their
+// generalizations (Key before Int, Currency before Float) — and the first to
+// accept the column wins. A column with no non-null values accepts nothing:
+// with zero evidence the type is unknown, never a vacuous refinement.
+// Everything here is pure (text → FrameType), so the editor can re-run it on a
+// data swap without side effects.
 
-import type { ColumnType, ElemType, FrameType } from "./schema";
+import { internal, type ColumnType, type ElemType, type FrameType } from "./schema";
 
 /** One CSV row, column name → raw cell text (blank cells stay as ""). */
 export type Row = Record<string, string>;
 
 const NULL = ""; // a blank cell is a null
+
+/** A cell counts as null if it's blank, or the user coerced its exact text to
+ *  null (the schema panel's "treat as null" action — value-content-keyed, not
+ *  row-keyed, so every cell with that text counts). */
+const isNullCell = (v: string, overrides?: Set<string>): boolean =>
+  v === NULL || (overrides?.has(v) ?? false);
 
 /** A column counts as low-cardinality (categorical) if it has few distinct
  *  values AND they actually repeat. Tuned for the demo's ~12-row samples. */
@@ -30,15 +39,34 @@ const isBool = (v: string): boolean =>
 
 // --- CSV ---------------------------------------------------------------------
 
-/** Minimal CSV: header row + comma-split body. Blank cells stay as "" (null).
- *  No quoted-field handling — the fixtures deliberately avoid commas-in-values. */
+/** Minimal CSV: header row + body. Double-quoted fields keep their commas ("" is
+ *  an escaped quote); blank cells stay as "" (null). Not RFC 4180 — no
+ *  multi-line fields. */
 export function parseCSV(text: string): Row[] {
   const lines = text.trim().split(/\r?\n/);
-  const header = lines[0].split(",");
+  const header = splitLine(lines[0]);
   return lines.slice(1).map((line) => {
-    const cells = line.split(",");
+    const cells = splitLine(line);
     return Object.fromEntries(header.map((h, i) => [h, cells[i] ?? NULL]));
   });
+}
+
+function splitLine(line: string): string[] {
+  const cells: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (inQuotes) {
+      if (c !== '"') cur += c;
+      else if (line[i + 1] === '"') (cur += '"'), i++;
+      else inQuotes = false;
+    } else if (c === '"') inQuotes = true;
+    else if (c === ",") cells.push(cur), (cur = "");
+    else cur += c;
+  }
+  cells.push(cur);
+  return cells;
 }
 
 // --- element-type detectors --------------------------------------------------
@@ -51,14 +79,23 @@ type DetectResult =
   | { ok: true; elem: ElemType; evidence: string }
   | { ok: false; reason: string; culprit?: number };
 
-/** Each detector sees the column name + every NON-NULL value (in row order). */
-type Detector = (name: string, values: string[]) => DetectResult;
+/** Each detector sees the column name, every NON-NULL value (in row order), and
+ *  the count of blank cells — so a rule like "a key must be non-null" can judge
+ *  the nulls that the values list omits. */
+type Detector = (name: string, values: string[], nulls: number) => DetectResult;
 
 /** Index of the first value that fails `pred`, or -1 (mirror of `!every`). */
 const firstFail = (values: string[], pred: (v: string) => boolean): number =>
   values.findIndex((v) => !pred(v));
 
-const detectKey: Detector = (_name, values) => {
+// Deliberately NOT order-sensitive: monotonicity would make the inferred type
+// depend on row order, which is meaningless for a DataFrame (the same data
+// shuffled must get the same type). Unique + non-null ints is the whole claim.
+const detectKey: Detector = (_name, values, nulls) => {
+  if (nulls > 0)
+    return { ok: false, reason: `${nulls} blank cell${nulls === 1 ? "" : "s"} — a key must be non-null` };
+  if (values.length < 2)
+    return { ok: false, reason: "too few values to judge uniqueness" };
   const bad = firstFail(values, isInt);
   if (bad !== -1)
     return { ok: false, reason: `"${values[bad]}" isn't an integer`, culprit: bad };
@@ -68,31 +105,33 @@ const detectKey: Detector = (_name, values) => {
       return { ok: false, reason: "values repeat — a key must be unique", culprit: i };
     seen.add(values[i]);
   }
-  const nums = values.map(Number);
-  for (let i = 1; i < nums.length; i++)
-    if (nums[i] <= nums[i - 1])
-      return { ok: false, reason: "values aren't strictly increasing", culprit: i };
   return {
     ok: true,
     elem: { kind: "key", of: { kind: "int" } },
-    evidence: "unique, non-null, strictly increasing",
+    evidence: `all ${values.length} values are unique ints, none blank`,
   };
 };
 
 const CURRENCY_NAME = /amount|price|cost|revenue|total|usd|eur|gbp/i;
 
+// The one detector that reads the column NAME as well as the values — an
+// honest hybrid (values alone can't tell $ from kg). The data still has to
+// carry the money shape: all numeric, with at least one decimal value, so a
+// count that happens to be named `total_items` stays an int.
 const detectCurrency: Detector = (name, values) => {
   if (!CURRENCY_NAME.test(name))
     return { ok: false, reason: "name doesn't match amount|price|cost|revenue|total|usd|eur|gbp" };
   const bad = firstFail(values, isNumeric);
   if (bad !== -1)
     return { ok: false, reason: `"${values[bad]}" isn't numeric`, culprit: bad };
+  if (!values.some((v) => v.includes(".")))
+    return { ok: false, reason: "whole numbers only — reads as a count, not an amount" };
   const iso = /eur/i.test(name) ? "EUR" : /gbp/i.test(name) ? "GBP" : "USD";
   const nonNegative = values.every((v) => Number(v) >= 0);
   return {
     ok: true,
     elem: { kind: "currency", iso, nonNegative },
-    evidence: `name reads as ${iso} · all numeric · ${nonNegative ? "none negative" : "has negatives"}`,
+    evidence: `name reads as ${iso} · all numeric with cents · ${nonNegative ? "none negative" : "has negatives"}`,
   };
 };
 
@@ -147,9 +186,11 @@ const detectCategorical: Detector = (_name, values) => {
   };
 };
 
-// Most-specific-first. The first detector to accept the column wins; `string`
-// is the always-true fallback. The labels (parallel to DETECTORS) name each rung
-// of the cascade for the derivation trace.
+// Fixed-priority cascade: refinements before their generalizations (Key ⊂ Int,
+// Currency ⊂ Float, Email/Date ⊂ String); where two rungs merely overlap
+// (Int vs Categorical), position IS the tie-break. First accept wins; `string`
+// is the always-true fallback. The labels (parallel to DETECTORS) name each
+// rung of the cascade for the derivation trace.
 const DETECTORS: Detector[] = [
   detectKey,
   detectCurrency,
@@ -173,25 +214,38 @@ const DETECTOR_LABELS = [
 
 // --- column / frame inference ------------------------------------------------
 
-/** Infer one column's type from its raw cells (blanks = nulls). The cascade runs
- *  most-specific-first; the first detector to accept wins (see `traceColumn` for
- *  the same walk recorded step-by-step). */
-export function inferColumn(name: string, cells: string[]): ColumnType {
-  const nonNull = cells.filter((v) => v !== NULL);
-  let elem: ElemType = { kind: "string" };
-  for (const detect of DETECTORS) {
-    const r = detect(name, nonNull);
-    if (r.ok) {
-      elem = r.elem;
-      break;
+/** Infer one column's type from its raw cells (blanks = nulls). The first
+ *  detector in the cascade to accept wins (see `traceColumn` for the same walk
+ *  recorded step-by-step). No non-null values at all means no evidence: the
+ *  element type is unknown, not a vacuously-satisfied refinement.
+ *
+ *  `nullOverrides` treats specific string values (e.g. "n/a") as null too — the
+ *  user-driven coercion from the schema panel's "treat as null" action. It's
+ *  value-content-keyed, not row-keyed: every cell with that exact text counts. */
+export function inferColumn(
+  name: string,
+  cells: string[],
+  nullOverrides?: Set<string>,
+): ColumnType {
+  const nonNull = cells.filter((v) => !isNullCell(v, nullOverrides));
+  const nulls = cells.length - nonNull.length;
+  let elem: ElemType = internal;
+  if (nonNull.length > 0) {
+    elem = { kind: "string" };
+    for (const detect of DETECTORS) {
+      const r = detect(name, nonNull, nulls);
+      if (r.ok) {
+        elem = r.elem;
+        break;
+      }
     }
   }
 
   return {
     kind: "column",
     elem,
-    nullable: nonNull.length < cells.length,
-    nulls: cells.length - nonNull.length,
+    nullable: nulls > 0,
+    nulls,
     cardinality: new Set(nonNull).size,
     rows: cells.length,
   };
@@ -223,17 +277,39 @@ export type Derivation = {
   rows: number;
 };
 
-export function traceColumn(name: string, cells: string[]): Derivation {
+export function traceColumn(
+  name: string,
+  cells: string[],
+  nullOverrides?: Set<string>,
+): Derivation {
   // Keep the non-null values alongside their original row index, so a detector's
   // culprit (an index into the non-null values) maps back to a cell to highlight.
   const nonNull: string[] = [];
   const nonNullIdx: number[] = [];
   cells.forEach((v, i) => {
-    if (v !== NULL) {
+    if (!isNullCell(v, nullOverrides)) {
       nonNull.push(v);
       nonNullIdx.push(i);
     }
   });
+
+  // No non-null values: nothing to judge, so no rung can win. Mirror
+  // inferColumn's unknown, with the cascade shown as uniformly rejected.
+  if (nonNull.length === 0) {
+    return {
+      column: name,
+      attempts: [...DETECTOR_LABELS, "string"].map((label) => ({
+        name: label,
+        verdict: "rejected" as const,
+        detail: "no non-null values to judge",
+        highlight: [],
+        culprit: false,
+      })),
+      nulls: cells.map((_, i) => i),
+      cardinality: 0,
+      rows: cells.length,
+    };
+  }
 
   const attempts: DetectorAttempt[] = [];
   let decided = false;
@@ -243,7 +319,7 @@ export function traceColumn(name: string, cells: string[]): Derivation {
       attempts.push({ name: label, verdict: "not-reached", detail: "", highlight: [], culprit: false });
       return;
     }
-    const r = detect(name, nonNull);
+    const r = detect(name, nonNull, cells.length - nonNull.length);
     if (r.ok) {
       decided = true;
       attempts.push({ name: label, verdict: "winner", detail: r.evidence, highlight: nonNullIdx, culprit: false });
@@ -260,18 +336,22 @@ export function traceColumn(name: string, cells: string[]): Derivation {
 
   const nulls: number[] = [];
   cells.forEach((v, i) => {
-    if (v === NULL) nulls.push(i);
+    if (isNullCell(v, nullOverrides)) nulls.push(i);
   });
 
   return { column: name, attempts, nulls, cardinality: new Set(nonNull).size, rows: cells.length };
 }
 
-/** Infer a whole DataFrame schema from parsed rows. Column order = header order. */
-export function inferFrame(rows: Row[]): FrameType {
+/** Infer a whole DataFrame schema from parsed rows. Column order = header order.
+ *  `overrides` carries each column's null-value coercions (see `isNullCell`). */
+export function inferFrame(
+  rows: Row[],
+  overrides?: Map<string, Set<string>>,
+): FrameType {
   const columns = new Map<string, ColumnType>();
   const names = rows.length ? Object.keys(rows[0]) : [];
   for (const name of names) {
-    columns.set(name, inferColumn(name, rows.map((r) => r[name])));
+    columns.set(name, inferColumn(name, rows.map((r) => r[name]), overrides?.get(name)));
   }
   return { kind: "frame", columns };
 }

@@ -7,11 +7,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadCSV, inferColumn } from "./infer";
-import { keyAnnotation, sumAnnotation } from "./matched";
+import { loadCSV, inferColumn } from "../core/infer";
+import { keyAnnotation, sumAnnotation } from "../core/matched";
 
 const read = (name: string) =>
-  readFileSync(fileURLToPath(new URL(`./data/${name}`, import.meta.url)), "utf8");
+  readFileSync(fileURLToPath(new URL(`../data/${name}`, import.meta.url)), "utf8");
 
 const col = (file: string, name: string) =>
   loadCSV(read(file)).schema.columns.get(name)!;
@@ -50,14 +50,22 @@ describe("sumAnnotation surfaces the null tally behind a nullable column", () =>
 });
 
 describe("stress: evidence on the heuristic's edge cases", () => {
-  it("an all-blank column infers as a vacuous Key[int] — evidence exposes the 0 distinct", () => {
-    // Detectors only see non-null values, so detectKey is vacuously true on an
-    // empty column. The verdict is nonsense, but the evidence ("0 of 12 distinct")
-    // is exactly the count that gives it away — the soundness surfacing earning
-    // its keep on the worst input.
+  it("an all-blank column has NO evidence — elem is unknown, not a vacuous Key", () => {
+    // Detectors only see non-null values; with zero of them, nothing may accept
+    // vacuously. The evidence string still carries the count that explains why.
     const c = inferColumn("notes", Array(12).fill(""));
-    expect(c.elem.kind).toBe("key");
+    expect(c.elem.kind).toBe("unknown");
     expect(keyAnnotation(c).evidence).toBe("0 of 12 distinct");
+  });
+
+  it("an all-distinct date reads as high cardinality — the verdict may not contradict its own evidence", () => {
+    // order_date in sales.csv is 12 of 12 distinct: grouping by it gives one
+    // group per row, exactly like order_id. Before the fix the date kind
+    // short-circuited to "good key" while displaying the same 12-of-12 count
+    // that flags order_id — the verdict and its evidence disagreed on screen.
+    const a = keyAnnotation(col("sales.csv", "order_date"));
+    expect(a.rank).toBe("warn");
+    expect(a.evidence).toBe("12 of 12 distinct");
   });
 
   it("a mid-cardinality numeric column gets no key verdict, yet evidence is still computed", () => {

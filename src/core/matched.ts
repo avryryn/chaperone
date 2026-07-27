@@ -21,14 +21,19 @@ import {
 // Consistency / meet
 // ---------------------------------------------------------------------------
 
-/** Greatest lower bound on the schema lattice. `null` => inconsistent (squiggle). */
+/** Consistency check, biased toward the expectation: `null` => inconsistent
+ *  (squiggle), otherwise a witness type. NOT a true lattice glb — two frames
+ *  are never merged and elem refinements aren't intersected — but it plays
+ *  meet's role from Hazel's StaticsBase: the error mark is emitted exactly when
+ *  this returns null. A column whose elem is unknown (no evidence, e.g. all
+ *  blanks) is gradually consistent with a numeric expectation. */
 export function meet(a: SchemaType, b: SchemaType): SchemaType | null {
   if (isUnknown(a)) return b; // ? ~ anything
   if (isUnknown(b)) return a;
   if (a.kind === "numeric-column" && b.kind === "column")
-    return isNumericElem(b.elem) ? b : null;
+    return isNumericElem(b.elem) || isUnknown(b.elem) ? b : null;
   if (b.kind === "numeric-column" && a.kind === "column")
-    return isNumericElem(a.elem) ? a : null;
+    return isNumericElem(a.elem) || isUnknown(a.elem) ? a : null;
   if (a.kind === "column" && b.kind === "column")
     return meetElem(a.elem, b.elem) ? a : null;
   if (a.kind === "column-name" && b.kind === "column-name") return a;
@@ -77,12 +82,15 @@ export function matchedGroupbyKey(frame: SchemaType): {
   return { expected: { kind: "column-name", from: frame }, output: frame, ranked };
 }
 
-/** Higher = better groupby key. Categoricals/dates win; unique keys lose. */
+/** Higher = better groupby key. Cardinality is judged BEFORE the elem kind: an
+ *  all-distinct date is as useless a key as a unique id (one group per row),
+ *  whatever its type says — the verdict must never contradict the "N of M
+ *  distinct" evidence shown beside it. */
 export function keyScore(c: ColumnType): number {
   const ratio = c.rows ? c.cardinality / c.rows : 1;
+  if (c.elem.kind === "key" || ratio > 0.9) return -1; // high cardinality ⚠
   if (c.elem.kind === "categorical") return 3;
   if (c.elem.kind === "date") return 2;
-  if (c.elem.kind === "key" || ratio > 0.9) return -1; // high cardinality ⚠
   return ratio < 0.2 ? 1 : 0;
 }
 

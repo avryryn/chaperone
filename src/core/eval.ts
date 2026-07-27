@@ -50,8 +50,10 @@ export function evalProgram(
   // inspector fill a hole with a hovered column and run the whole pipeline as if
   // it had been typed — the inspector→pane connection, no run. Empty = run as-is.
   fills: Map<number, string> = new Map(),
+  // df, monthly, … — mirror of statics' env. Pass one in to chain notebook
+  // cells: assignments are added in place for the next cell's run to see.
+  env: Map<string, Value> = new Map(),
 ): { last: Value; holeEnvs: Map<number, Value> } {
-  const env = new Map<string, Value>(); // df, monthly, … — mirror of statics' env
   const holeEnvs = new Map<number, Value>();
   let last: Value = INDET;
 

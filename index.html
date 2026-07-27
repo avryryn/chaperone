@@ -3,42 +3,43 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Live Schema Holes</title>
+    <title>Chaperone</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <header id="toolbar">
-      <nav id="tabs" role="tablist">
-        <button class="tab" data-view="editor" aria-selected="true">Editor</button>
-        <button class="tab" data-view="dataset" aria-selected="false">Dataset</button>
-      </nav>
-      <span class="toolbar-spacer"></span>
-      <label for="data-source">Data source</label>
-      <select id="data-source">
-        <option value="sales.csv">sales.csv</option>
-        <option value="sales_q4.csv">sales_q4.csv</option>
-        <option value="sales_latam.csv">sales_latam.csv</option>
-        <option value="sales_corrupt.csv">sales_corrupt.csv</option>
-      </select>
-    </header>
-    <main id="editor"></main>
-    <section id="result-pane">
-      <div class="result-title">result (live)</div>
-      <div id="drift-banner" hidden></div>
-      <div id="result-body"></div>
-    </section>
-    <section id="dataset-pane">
-      <div class="dataset-head">
-        <label id="upload-button">
-          Upload CSV…
-          <input id="upload" type="file" accept=".csv,text/csv" hidden />
-        </label>
-        <span id="dataset-name"></span>
-        <span id="dataset-error" hidden></span>
+      <div class="toolbar-left">
+        <span id="brand">chaperone</span>
       </div>
-      <div class="result-title">schema (inferred)</div>
-      <div id="dataset-preview"></div>
-    </section>
+      <div class="toolbar-center">
+        <label for="data-source">Data source</label>
+        <select id="data-source">
+          <option value="sales.csv">sales.csv</option>
+          <option value="sales_q4.csv">sales_q4.csv</option>
+          <option value="sales_latam.csv">sales_latam.csv</option>
+          <option value="sales_corrupt.csv">sales_corrupt.csv</option>
+          <option value="sales_stream.csv">sales_stream.csv</option>
+          <option value="sales_messy.csv">sales_messy.csv</option>
+        </select>
+      </div>
+      <div class="toolbar-right">
+        <label for="row-count">Rows loaded</label>
+        <div class="row-counter">
+          <button type="button" id="row-count-dec" title="fewer rows">−</button>
+          <input id="row-count" type="number" min="1" max="1" value="1" />
+          <button type="button" id="row-count-inc" title="more rows">+</button>
+        </div>
+        <span id="row-count-label"></span>
+      </div>
+    </header>
+    <div id="workspace">
+      <div id="notebook-col">
+        <div id="drift-banner" hidden></div>
+        <main id="notebook"></main>
+        <button id="add-cell" title="add a cell">＋ cell</button>
+      </div>
+      <section id="schema-panel"></section>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

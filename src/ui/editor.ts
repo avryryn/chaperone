@@ -4,10 +4,10 @@
 // anything about types — they only render what the statics walk already decided.
 
 import * as monaco from "monaco-editor";
-import { exprNodes, nodeAt, type Program, type Expr, type Span } from "./parse";
-import type { InfoExp, InfoMap, Mark } from "./info";
-import { schemaLabel, columnLabel } from "./format";
-import { keyAnnotation, sumAnnotation } from "./matched";
+import { exprNodes, nodeAt, type Program, type Expr, type Span } from "../core/parse";
+import type { InfoExp, InfoMap, Mark } from "../core/info";
+import { schemaLabel, columnLabel } from "../core/format";
+import { keyAnnotation, sumAnnotation } from "../core/matched";
 
 export const MARKER_OWNER = "chaperone";
 
@@ -52,11 +52,13 @@ function markMessage(node: Expr, mark: Mark): string {
       const col = mark.column ?? "this column";
       return `${col} has ${mark.nulls} null${mark.nulls === 1 ? "" : "s"} — .sum() skips them.`;
     }
+    case "high-cardinality-key":
+      return `${mark.column} has ${mark.cardinality} distinct values in ${mark.rows} rows — grouping by it makes nearly one group per row.`;
   }
 }
 
 const severityOf = (mark: Mark): monaco.MarkerSeverity =>
-  mark.kind === "nullable-aggregation"
+  mark.kind === "nullable-aggregation" || mark.kind === "high-cardinality-key"
     ? monaco.MarkerSeverity.Warning
     : monaco.MarkerSeverity.Error;
 
@@ -94,14 +96,18 @@ function completionNote(bundle: InfoExp, name: string): string {
   return `${columnLabel(col)}${a.label ? `  ${a.label} · ${a.evidence}` : ""}`;
 }
 
-/** Register hover + completion. Markers are pushed by the caller's pipeline. */
+/** Register hover + completion. Markers are pushed by the caller's pipeline.
+ *  `getState` resolves the analysis for the given MODEL — a notebook has one
+ *  model per cell, and the providers are registered once per language. */
 export function installProviders(
   languageId: string,
-  getState: () => AnalysisState,
+  getState: (model: monaco.editor.ITextModel) => AnalysisState | null,
 ): void {
   monaco.languages.registerHoverProvider(languageId, {
     provideHover(model, position) {
-      const { program, info } = getState();
+      const state = getState(model);
+      if (!state) return null;
+      const { program, info } = state;
       const node = nodeAt(program, model.getOffsetAt(position));
       const bundle = node && info.get(node.id);
       if (!node || !bundle) return null;
@@ -134,7 +140,9 @@ export function installProviders(
   monaco.languages.registerCompletionItemProvider(languageId, {
     triggerCharacters: ["(", "[", '"', "'"],
     provideCompletionItems(model, position) {
-      const { program, info } = getState();
+      const state = getState(model);
+      if (!state) return { suggestions: [] };
+      const { program, info } = state;
       const node = nodeAt(program, model.getOffsetAt(position));
       const bundle = node && info.get(node.id);
       if (!node || !bundle || bundle.dotLabels.length === 0) {

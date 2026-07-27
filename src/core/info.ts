@@ -12,7 +12,11 @@ export type Mark =
   | { kind: "expectation-mismatch"; ana: SchemaType; syn: SchemaType; hint?: string }
   | { kind: "free-column"; name: string }
   | { kind: "not-a-frame" }
-  | { kind: "nullable-aggregation"; column: string | null; nulls: number };
+  | { kind: "nullable-aggregation"; column: string | null; nulls: number }
+  // Grouping by a near-unique column (one group per row). A Warning, so the
+  // inspector's pre-pick "⚠ high cardinality" survives being typed — and can
+  // flip on a data swap when a column's cardinality drifts.
+  | { kind: "high-cardinality-key"; column: string; cardinality: number; rows: number };
 
 /** Mirrors Info.exp. One per expression node. */
 export interface InfoExp {

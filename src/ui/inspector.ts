@@ -5,9 +5,9 @@
 // stays plain.
 
 import * as monaco from "monaco-editor";
-import type { InfoExp } from "./info";
-import { columnLabel } from "./format";
-import { keyAnnotation, sumAnnotation } from "./matched";
+import type { InfoExp } from "../core/info";
+import { columnLabel } from "../core/format";
+import { keyAnnotation, sumAnnotation } from "../core/matched";
 
 /** Build the inspector's inner HTML for a hole, or null when there's nothing to
  *  show (the cursor isn't in a column-pick). Columns come pre-ranked in
@@ -60,6 +60,9 @@ const box = (title: string, rows: string[]) =>
 /** The pinned widget itself. One instance per editor; `show`/`hide` move it. */
 export class CursorInspector implements monaco.editor.IContentWidget {
   static readonly ID = "chaperone.cursor-inspector";
+  // Notebook cells are short editors; the widget must escape their clip rect
+  // (paired with `fixedOverflowWidgets: true` on the editor).
+  readonly allowEditorOverflow = true;
   private readonly dom = document.createElement("div");
   private position: monaco.IPosition | null = null;
 

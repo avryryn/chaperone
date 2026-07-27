@@ -1,287 +1,237 @@
-// main.ts — app entry. Wires the single source of truth: every keystroke (and
-// every data-source swap) re-parses, re-runs the statics walk against the
-// active schema, and refreshes all four surfaces. The data swap leaves the code
-// untouched — only the upstream data moves — which is the whole demo.
+// main.ts — app entry. Wires the notebook to the datasets: every keystroke
+// re-runs the whole cell chain (parse → statics → eval) and refreshes each
+// cell's live footer; a data-source swap does the same AND refreshes the drift
+// banner. The swap leaves the code untouched — only the upstream data moves —
+// which is the whole demo.
 
-import * as monaco from "monaco-editor";
 import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import salesCsv from "./data/sales.csv?raw";
 import salesQ4Csv from "./data/sales_q4.csv?raw";
 import salesLatamCsv from "./data/sales_latam.csv?raw";
 import salesCorruptCsv from "./data/sales_corrupt.csv?raw";
-import { loadCSV, traceColumn } from "./infer";
-import type { FrameType } from "./schema";
-import { parse, nodeAt } from "./parse";
-import { buildInfoMap } from "./statics";
-import { evalProgram, type Value } from "./eval";
-import { renderResult } from "./result";
-import { renderDatasetPreview } from "./preview";
-import { diffSchema, diffMarks, attributeFlip, renderDrift } from "./drift";
-import {
-  installProviders,
-  computeMarkers,
-  MARKER_OWNER,
-  type AnalysisState,
-} from "./editor";
-import { CursorInspector, renderInspector } from "./inspector";
+import salesStreamCsv from "./data/sales_stream.csv?raw";
+import salesMessyCsv from "./data/sales_messy.csv?raw";
+import { inferFrame, loadCSV, traceColumn } from "./core/infer";
+import type { SchemaType } from "./core/schema";
+import { diffSchema, diffMarks, attributeFlip, type FlipView } from "./core/drift";
+import { renderDrift } from "./ui/drift-banner";
+import { Notebook, type Dataset } from "./ui/notebook";
+import { SchemaPanel, type ColumnPanel } from "./ui/schema-panel";
 
 // Custom static analysis means we never use Monaco's language workers — only
 // the core editor worker is needed.
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
 
-// The on-load program is a showcase: each line exercises a different schema
-// judgment. Two lines carry static catches you see immediately as squiggles
-// (a non-numeric .sum(), an unknown column); the clean aggregations drive the
-// live pane and the drift banner on a data swap. (The DSL has no comments —
-// the variable names do the labelling.)
-const SAMPLE = `df = load("sales.csv")
-
-email_blob = df.groupby("region")["customer_email"].sum()
-profit = df.groupby("region")["profit"].sum()
-
-avg_ticket = df.groupby("region")["amount_usd"].mean()
-revenue = df.groupby("region")["amount_usd"].sum()
-`;
-
-const editor = monaco.editor.create(document.getElementById("editor")!, {
-  value: SAMPLE,
-  language: "python", // tokenizer/coloring only; all semantics are ours
-  fontFamily: "var(--mono)",
-  fontSize: 14,
-  minimap: { enabled: false },
-  lineNumbers: "on",
-  scrollBeyondLastLine: false,
-  automaticLayout: true,
-});
-const model = editor.getModel()!;
-
 // Load every dataset once (schema + rows); the toggle chooses which one backs
-// every load() — the rows are what eval.ts runs the live pipeline over. A Map so
-// uploads (the Dataset tab) can register new datasets at runtime.
-type Dataset = ReturnType<typeof loadCSV>;
+// every load() — the rows are what eval.ts runs the live pipelines over.
 const DATA = new Map<string, Dataset>([
   ["sales.csv", loadCSV(salesCsv)],
   ["sales_q4.csv", loadCSV(salesQ4Csv)],
   ["sales_latam.csv", loadCSV(salesLatamCsv)],
   ["sales_corrupt.csv", loadCSV(salesCorruptCsv)],
+  ["sales_stream.csv", loadCSV(salesStreamCsv)],
+  ["sales_messy.csv", loadCSV(salesMessyCsv)],
 ]);
-let FILES = [...DATA.keys()];
+const FILES = [...DATA.keys()];
+
+// Two live-editable dimensions on top of the loaded CSVs, both keyed by file:
+// the schema panel's "treat as null" coercions, and the sample-size counter's
+// row truncation. Neither touches `DATA` (the pristine load) — both apply
+// fresh in `activeData`, which is why they compose for free with the existing
+// data-swap indirection.
+const coercions = new Map<string, Map<string, Set<string>>>();
+let sampleSize: number | null = null; // rows visible for the ACTIVE file; null = full
+
 const select = document.getElementById("data-source") as HTMLSelectElement;
-const activeData = (): Dataset => DATA.get(select.value)!;
 
-// Drift is measured against a fixed baseline — the default dataset. On any swap
-// the banner names what changed and which op now warns; back on the baseline it
-// stays hidden. Every filename resolves to the baseline schema so the diff
-// re-checks the SAME load() against before/after data (as recompute does).
+/** The active dataset, recomputed fresh on every call — cheap by design (see
+ *  infer.ts), so truncating rows or coercing a value to null just re-runs
+ *  inference rather than needing its own cache-invalidation story. */
+function activeData(): Dataset {
+  const full = DATA.get(select.value)!;
+  const rows = sampleSize !== null ? full.rows.slice(0, sampleSize) : full.rows;
+  return { schema: inferFrame(rows, coercions.get(select.value)), rows };
+}
+
+function addCoercion(file: string, column: string, value: string): void {
+  let byColumn = coercions.get(file);
+  if (!byColumn) coercions.set(file, (byColumn = new Map()));
+  let values = byColumn.get(column);
+  if (!values) byColumn.set(column, (values = new Set()));
+  values.add(value);
+  notebook.recompute();
+}
+
+function removeCoercion(file: string, column: string, value: string): void {
+  coercions.get(file)?.get(column)?.delete(value);
+  notebook.recompute();
+}
+
+// Drift is measured against a fixed baseline — the default dataset, pristine
+// (no coercions, no truncation). Every filename resolves to the baseline
+// schema on the "before" side, so the diff re-checks the SAME load() against
+// before/after data.
 const BASELINE = "sales.csv";
-let baselineFrames = new Map<string, FrameType>();
-/** Map every known filename to the fixed baseline schema (the drift "before"
- *  side). Rebuilt whenever FILES grows so uploads participate in the diff. */
-function rebuildBaseline() {
-  baselineFrames = new Map(FILES.map((file) => [file, DATA.get(BASELINE)!.schema]));
-}
-rebuildBaseline();
+const baselineFrames = new Map(FILES.map((f) => [f, DATA.get(BASELINE)!.schema]));
 
-// The analysis the providers + inspector read from.
-const state: AnalysisState = { program: parse(SAMPLE), info: new Map() };
-const inspector = new CursorInspector(editor);
+// Every filename resolves to the ACTIVE dataset — that indirection is the data
+// swap: the code keeps saying load("sales.csv"), the rows underneath move.
+// `activeData()` is called once and shared across files so a keystroke doesn't
+// re-run inference FILES.length times over.
+const notebook = new Notebook(
+  document.getElementById("notebook")!,
+  () => {
+    const active = activeData();
+    return new Map(FILES.map((f) => [f, active]));
+  },
+);
 
-// The live data the last recompute ran against, so the inspector's hover-preview
-// can re-run the same pipeline with one hole filled. Refreshed each recompute.
-let liveData = new Map<string, ReturnType<typeof loadCSV>>();
-// The hole the inspector is currently pinned to — the target a hover preview fills.
-let inspectorHoleId: number | null = null;
+// The on-load cells are a showcase, ordered to escalate: a bare load, then two
+// clean aggregations (same shape, reinforcing the pattern — these drive the
+// moving numbers and the drift banner on a data swap), then the two static
+// catches, weakest first — an unknown column (a plain bad reference) before
+// the non-numeric .sum() (the actual typed-hole payoff, so the demo ends on
+// its strongest beat).
+const CELLS = [
+  `df = load("sales.csv")`,
+  `revenue = df.groupby("region")["amount_usd"].sum()`,
+  `avg_ticket = df.groupby("region")["amount_usd"].mean()`,
+  `profit = df.groupby("region")["profit"].sum()`,
+  `email_blob = df.groupby("region")["customer_email"].sum()`,
+];
+for (const src of CELLS) notebook.addCell(src);
 
-/** Re-parse + re-analyze against the active data, then refresh squiggles and the
- *  live result pane. Both halves resolve every filename to the selected dataset. */
-function recompute() {
-  state.program = parse(model.getValue());
-  const data = activeData();
-  liveData = new Map(FILES.map((file) => [file, data] as const));
-  const frames = new Map(FILES.map((file) => [file, data.schema] as const));
-  state.info = buildInfoMap(state.program, frames);
-  monaco.editor.setModelMarkers(
-    model,
-    MARKER_OWNER,
-    computeMarkers(state.program, state.info, model),
-  );
-  updateResult(evalProgram(state.program, liveData).last);
-
-  // Drift "what breaks": only when the active data differs from the baseline.
-  let driftHtml = "";
-  if (select.value !== BASELINE) {
-    const flips = diffMarks(state.program, baselineFrames, frames).map((f) => ({
-      ...attributeFlip(state.program, f),
-      line: model.getPositionAt(f.node.span[0]).lineNumber,
-      gained: f.gained,
-    }));
-    driftHtml = renderDrift(diffSchema(DATA.get(BASELINE)!.schema, data.schema), flips, BASELINE);
+/** The drift banner, shown only when the active data differs from the baseline.
+ *  Cells are diffed in order with variable bindings chained on BOTH sides, so a
+ *  flip in a late cell caused by a binding from cell 1 is still attributed. */
+function updateDrift() {
+  const banner = document.getElementById("drift-banner")!;
+  let html = "";
+  // A coercion or truncation applied to the baseline file itself also counts as
+  // drift vs. the pristine baseline — the guard can't just be "different file".
+  const liveEdited = sampleSize !== null || (coercions.get(select.value)?.size ?? 0) > 0;
+  if (select.value !== BASELINE || liveEdited) {
+    const active = activeData();
+    const frames = new Map(FILES.map((f) => [f, active.schema] as const));
+    const envBefore = new Map<string, SchemaType>();
+    const envAfter = new Map<string, SchemaType>();
+    const flips: FlipView[] = [];
+    notebook.cells.forEach((cell, i) => {
+      for (const f of diffMarks(cell.program, baselineFrames, frames, envBefore, envAfter)) {
+        flips.push({ ...attributeFlip(cell.program, f), cell: i + 1, gained: f.gained });
+      }
+    });
+    html = renderDrift(diffSchema(DATA.get(BASELINE)!.schema, active.schema), flips, BASELINE);
   }
-  updateDrift(driftHtml);
-  updateInspector();
-  updatePreview();
-}
-
-// The HTML the pane currently shows. We only rewrite it when it actually
-// changes, so the cells' fill animation fires exactly on the gap→number fill and
-// the data-swap — not on every unrelated keystroke.
-let lastResultHtml = "";
-
-/** Render the last statement's live value into the result pane (no-op if the
- *  rendered HTML is unchanged, which keeps the fill animation meaningful). */
-function updateResult(value: Value) {
-  const body = document.getElementById("result-body");
-  if (!body) return;
-  const html = renderResult(value);
-  if (html === lastResultHtml) return;
-  lastResultHtml = html;
-  body.innerHTML = html;
-}
-
-/** Render the drift banner above the result pane, hiding it when nothing drifted
- *  (the baseline dataset, or a program where no op's check flipped). */
-function updateDrift(html: string) {
-  const banner = document.getElementById("drift-banner");
-  if (!banner) return;
   banner.innerHTML = html;
   banner.hidden = html === "";
 }
 
-// The column whose derivation ("how?") panel is currently unfolded, if any.
-let expandedCol: string | null = null;
+// The schema panel: every column of the active dataset, its full cascade, and
+// (feature 1) the "treat as null" coercion action on any rejected culprit rung.
+const schemaPanel = new SchemaPanel(document.getElementById("schema-panel")!);
+schemaPanel.onCoerce = (column, value) => addCoercion(select.value, column, value);
+schemaPanel.onUncoerce = (column, value) => removeCoercion(select.value, column, value);
 
-/** Render the Dataset tab's preview (inferred type per column + sample rows) for
- *  the active data source, so it tracks both uploads and data-source swaps. If a
- *  column is expanded, trace its derivation on demand and unfold it inline. */
-function updatePreview() {
-  const host = document.getElementById("dataset-preview");
-  if (!host) return;
+// Per-column flip history for the sample-size beat: "was Int, became
+// Currency[USD] at row 25" — logged whenever the cascade's winner changes
+// between recomputes, keyed by file so switching datasets doesn't cross-wire.
+const flipLogs = new Map<string, Map<string, string[]>>();
+const lastWinner = new Map<string, Map<string, string>>();
+
+function recordFlip(file: string, column: string, winnerName: string, atRow: number): void {
+  let seen = lastWinner.get(file);
+  if (!seen) lastWinner.set(file, (seen = new Map()));
+  const prev = seen.get(column);
+  seen.set(column, winnerName);
+  if (prev === undefined || prev === winnerName) return; // first sighting, or unchanged
+  let logs = flipLogs.get(file);
+  if (!logs) flipLogs.set(file, (logs = new Map()));
+  logs.set(column, [...(logs.get(column) ?? []), `${prev} → ${winnerName} at row ${atRow}`]);
+}
+
+function updateSchemaPanel() {
   const { schema, rows } = activeData();
-  const expanded =
-    expandedCol && schema.columns.has(expandedCol)
-      ? { col: expandedCol, derivation: traceColumn(expandedCol, rows.map((r) => r[expandedCol!] ?? "")) }
-      : undefined;
-  host.innerHTML = renderDatasetPreview(schema, rows, expanded);
+  const overrides = coercions.get(select.value);
+  const atRow = sampleSize ?? rows.length;
+  const columns: ColumnPanel[] = [...schema.columns.keys()].map((name) => {
+    const forColumn = overrides?.get(name);
+    const derivation = traceColumn(name, rows.map((r) => r[name]), forColumn);
+    const winner = derivation.attempts.find((a) => a.verdict === "winner");
+    if (winner) recordFlip(select.value, name, winner.name, atRow);
+    return {
+      name,
+      derivation,
+      overrides: forColumn ?? new Set(),
+      flipLog: flipLogs.get(select.value)?.get(name) ?? [],
+    };
+  });
+  schemaPanel.render(columns, rows);
 }
 
-/** Show the context inspector when the cursor sits in a column-pick hole, and
- *  remember which hole so a hover preview can fill it. */
-function updateInspector() {
-  const position = editor.getPosition();
-  const node = position && nodeAt(state.program, model.getOffsetAt(position));
-  const bundle = node && state.info.get(node.id);
-  const html = bundle ? renderInspector(bundle) : null;
-  if (position && html && node) {
-    inspectorHoleId = node.id;
-    inspector.show(position, html);
-  } else {
-    inspectorHoleId = null;
-    inspector.hide();
-  }
-}
-
-/** The inspector→pane connection: hovering a candidate runs the whole pipeline
- *  with that column filled into the pinned hole and previews it in the pane;
- *  `null` (mouse left the inspector) restores the actual result. */
-inspector.onPreview = (col) => {
-  const fills =
-    col !== null && inspectorHoleId !== null
-      ? new Map([[inspectorHoleId, col]])
-      : new Map<number, string>();
-  updateResult(evalProgram(state.program, liveData, fills).last);
+notebook.onRecompute = () => {
+  updateDrift();
+  updateSchemaPanel();
 };
 
-installProviders("python", () => state);
-model.onDidChangeContent(recompute);
-editor.onDidChangeCursorPosition(updateInspector);
-select.addEventListener("change", recompute);
+// The sample-size counter: stepping (or typing) a row count truncates the
+// ACTIVE file's rows at the same activeData() indirection the data swap uses,
+// so squiggles and result panes react live — not just a schema-panel preview.
+// Freely settable either way, so the user can replay growth or rewind a flip.
+const rowCounter = document.getElementById("row-count") as HTMLInputElement;
+const rowLabel = document.getElementById("row-count-label")!;
+const rowDec = document.getElementById("row-count-dec") as HTMLButtonElement;
+const rowInc = document.getElementById("row-count-inc") as HTMLButtonElement;
 
-// --- Dataset tab: upload + top-level view switch ---------------------------
-
-const upload = document.getElementById("upload") as HTMLInputElement;
-const datasetName = document.getElementById("dataset-name")!;
-const datasetError = document.getElementById("dataset-error")!;
-
-const MAX_ROWS = 500; // demo-shaped: cap inputs so eval stays snappy per keystroke
-
-function showError(msg: string) {
-  datasetError.textContent = msg;
-  datasetError.hidden = false;
+// Clamps to [1, total] — a typed value can be out of range or non-numeric
+// mid-edit — then applies it as `sampleSize`, the label, and the +/- buttons'
+// disabled-at-the-ends state. Returns the clamped value so callers can snap
+// the field's own text back in line (typing doesn't self-clamp; stepping does).
+function applyRowCount(n: number): number {
+  const total = DATA.get(select.value)!.rows.length;
+  const clamped = Number.isFinite(n) ? Math.min(total, Math.max(1, Math.trunc(n))) : total;
+  sampleSize = clamped === total ? null : clamped;
+  rowLabel.textContent = `${clamped} / ${total} rows`;
+  rowDec.disabled = clamped <= 1;
+  rowInc.disabled = clamped >= total;
+  return clamped;
 }
 
-/** Read the chosen CSV, infer its schema, register it as a new data source, and
- *  select it — so the preview shows it and the Editor tab's live pipeline runs
- *  over it. Demo-shaped: small clean CSVs (naive parse, ~12-row-tuned detectors). */
-upload.addEventListener("change", async () => {
-  const file = upload.files?.[0];
-  upload.value = ""; // allow re-uploading the same filename
-  if (!file) return;
-  datasetError.hidden = true;
-  try {
-    const text = (await file.text()).trim().split(/\r?\n/).slice(0, MAX_ROWS + 1).join("\n");
-    const dataset = loadCSV(text);
-    if (dataset.rows.length === 0 || dataset.schema.columns.size === 0) {
-      showError("Could not read any rows — expected a header row plus data.");
-      return;
-    }
-    const isNew = !DATA.has(file.name); // re-uploading a known name just refreshes it
-    DATA.set(file.name, dataset);
-    if (isNew) {
-      FILES = [...DATA.keys()];
-      rebuildBaseline();
-      select.add(new Option(file.name, file.name));
-    }
-    select.value = file.name;
-    datasetName.textContent = `${file.name} · ${dataset.rows.length} rows`;
-    recompute();
-  } catch {
-    showError("Could not parse that file as CSV.");
-  }
-});
-
-const tabs = [...document.querySelectorAll<HTMLButtonElement>("#tabs .tab")];
-function switchView(view: string) {
-  document.body.classList.toggle("view-dataset", view === "dataset");
-  for (const tab of tabs)
-    tab.setAttribute("aria-selected", String(tab.dataset.view === view));
-  if (view === "editor") editor.layout(); // relayout Monaco after being hidden
+function resetRowCounter(): void {
+  const total = DATA.get(select.value)!.rows.length;
+  rowCounter.min = "1";
+  rowCounter.max = String(total);
+  rowCounter.value = String(applyRowCount(total));
 }
-for (const tab of tabs)
-  tab.addEventListener("click", () => switchView(tab.dataset.view!));
 
-// --- Dataset tab: the type-derivation viz ----------------------------------
-// #dataset-preview is stable (we only swap its innerHTML), so these delegated
-// listeners survive every re-render — same pattern as the cursor inspector.
-const previewHost = document.getElementById("dataset-preview")!;
-
-// Click a column's type cell → toggle its derivation ("how?") panel.
-previewHost.addEventListener("click", (e) => {
-  const cell = (e.target as HTMLElement).closest<HTMLElement>(".prev-type[data-col]");
-  if (!cell) return;
-  expandedCol = expandedCol === cell.dataset.col ? null : cell.dataset.col!;
-  updatePreview();
+rowCounter.addEventListener("input", () => {
+  applyRowCount(Number(rowCounter.value));
+  notebook.recompute();
 });
 
-const clearHighlight = () =>
-  previewHost
-    .querySelectorAll(".cell-highlight, .cell-culprit")
-    .forEach((el) => el.classList.remove("cell-highlight", "cell-culprit"));
-
-// Hover a cascade step / stat fact → glow the exact sample cells it points at:
-// the justifying cells (amber) for a rule that held, the breaking cell (red) for
-// one that didn't. This is the link from the abstract judgment to the data.
-previewHost.addEventListener("mouseover", (e) => {
-  const row = (e.target as HTMLElement).closest<HTMLElement>("[data-highlight]");
-  if (!row || !row.dataset.highlight) return;
-  clearHighlight();
-  const cls = row.dataset.culprit === "true" ? "cell-culprit" : "cell-highlight";
-  for (const i of row.dataset.highlight.split(","))
-    previewHost
-      .querySelector(`td[data-col="${CSS.escape(row.dataset.col!)}"][data-row="${i}"]`)
-      ?.classList.add(cls);
-});
-previewHost.addEventListener("mouseout", (e) => {
-  if ((e.target as HTMLElement).closest("[data-highlight]")) clearHighlight();
+rowCounter.addEventListener("change", () => {
+  rowCounter.value = String(applyRowCount(Number(rowCounter.value)));
 });
 
-recompute();
+rowDec.addEventListener("click", () => {
+  rowCounter.value = String(applyRowCount(Number(rowCounter.value) - 1));
+  notebook.recompute();
+});
+
+rowInc.addEventListener("click", () => {
+  rowCounter.value = String(applyRowCount(Number(rowCounter.value) + 1));
+  notebook.recompute();
+});
+
+select.addEventListener("change", () => {
+  resetRowCounter();
+  notebook.recompute();
+});
+document.getElementById("add-cell")!.addEventListener("click", () => {
+  const cell = notebook.addCell();
+  notebook.recompute();
+  cell.editor.focus();
+});
+
+resetRowCounter();
+notebook.recompute();

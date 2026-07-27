@@ -6,13 +6,14 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadCSV } from "./infer";
-import { parse } from "./parse";
-import type { FrameType } from "./schema";
-import { diffSchema, diffMarks, attributeFlip, renderDrift } from "./drift";
+import { loadCSV } from "../core/infer";
+import { parse } from "../core/parse";
+import type { FrameType } from "../core/schema";
+import { diffSchema, diffMarks, attributeFlip } from "../core/drift";
+import { renderDrift } from "../ui/drift-banner";
 
 const read = (name: string) =>
-  readFileSync(fileURLToPath(new URL(`./data/${name}`, import.meta.url)), "utf8");
+  readFileSync(fileURLToPath(new URL(`../data/${name}`, import.meta.url)), "utf8");
 
 const schema = (file: string): FrameType => loadCSV(read(file)).schema;
 
@@ -60,18 +61,18 @@ describe("renderDrift composes one linked cause→effect row", () => {
   const program = parse(SRC);
   const frames = (file: string) => new Map([["sales.csv", schema(file)]]);
   // Build the flip views exactly as main.ts does (column + op from attributeFlip,
-  // line from the node's span).
+  // the 1-based cell ordinal from the statement the node sits in).
   const flips = diffMarks(program, frames("sales.csv"), frames("sales_q4.csv")).map((f) => ({
     ...attributeFlip(program, f),
-    line: SRC.slice(0, f.node.span[0]).split("\n").length,
+    cell: SRC.slice(0, f.node.span[0]).split("\n").length,
     gained: f.gained,
   }));
   const html = renderDrift(diffSchema(schema("sales.csv"), schema("sales_q4.csv")), flips, "sales.csv");
 
-  it("links the type transition, the op on line 2, and the consequence in one row", () => {
+  it("links the type transition, the op in cell 2, and the consequence in one row", () => {
     expect(html).toContain("amount_usd");
     expect(html).toContain("→ nullable");
-    expect(html).toContain("line 2");
+    expect(html).toContain("cell 2");
     expect(html).toContain(".sum()");
     expect(html).toContain("skip 3 nulls");
   });
@@ -128,7 +129,7 @@ describe("stress: a measure column corrupted to strings", () => {
   it("renderDrift links the type collapse to the op and names the consequence", () => {
     const views = flips.map((f) => ({
       ...attributeFlip(program, f),
-      line: SRC.slice(0, f.node.span[0]).split("\n").length,
+      cell: SRC.slice(0, f.node.span[0]).split("\n").length,
       gained: f.gained,
     }));
     const html = renderDrift(deltas, views, "sales.csv");
@@ -153,7 +154,7 @@ describe("severity: a dropped column referenced in code is a hard break, not a w
   const deltas = diffSchema(base, dropped);
   const flips = diffMarks(program, frames(base), frames(dropped)).map((f) => ({
     ...attributeFlip(program, f),
-    line: SRC.slice(0, f.node.span[0]).split("\n").length,
+    cell: SRC.slice(0, f.node.span[0]).split("\n").length,
     gained: f.gained,
   }));
 

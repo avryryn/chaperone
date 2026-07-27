@@ -4,8 +4,8 @@
 // null renders real group keys with empty cells, which fill with numbers the
 // instant the column-pick is typed.
 
-import type { Value } from "./eval";
-import { elemLabel } from "./format";
+import type { Value } from "../core/eval";
+import { elemLabel } from "../core/format";
 
 const esc = (s: string) =>
   s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);

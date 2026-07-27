@@ -3,7 +3,7 @@
 // half-typed input parses WITHOUT throwing and yields a hole.
 
 import { describe, expect, it } from "vitest";
-import { parse, type Expr } from "./parse";
+import { parse, type Expr } from "../core/parse";
 
 const onlyStmt = (src: string) => {
   const p = parse(src);

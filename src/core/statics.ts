@@ -21,6 +21,7 @@ import {
 import type { InfoMap, Mark } from "./info";
 import {
   meet,
+  keyScore,
   matchedGroupbyKey,
   matchedColumnSelect,
   matchedAggregation,
@@ -33,13 +34,16 @@ const columnName = (from: FrameType): SchemaType => ({ kind: "column-name", from
 const asFrame = (t: SchemaType): FrameType | null =>
   t.kind === "frame" ? t : null;
 
-/** Walk a program against the loaded schemas, producing the per-node InfoMap. */
+/** Walk a program against the loaded schemas, producing the per-node InfoMap.
+ *  `env` holds the variable bindings (df, monthly, …); pass one in to chain
+ *  notebook cells — assignments made here are added to it in place, so the next
+ *  cell's walk sees this cell's bindings. */
 export function buildInfoMap(
   program: Program,
   frames: Map<string, FrameType>,
+  env: Map<string, SchemaType> = new Map(),
 ): InfoMap {
   const info: InfoMap = new Map();
-  const env = new Map<string, SchemaType>(); // variable bindings (df, monthly, …)
 
   /** Store a node's info bundle and return its synthesized type. The single
    *  meet-failure → expectation-mismatch rule lives here, so every node obeys
@@ -144,6 +148,20 @@ export function buildInfoMap(
       for (const extra of node.args.slice(1)) go(extra, synSwitch, ctx);
       const marks: Mark[] =
         frame || recv.kind === "unknown" ? [] : [{ kind: "not-a-frame" }];
+      // The inspector's "⚠ high cardinality" judgment, kept after the pick is
+      // typed: grouping by a near-unique column warns, and the warning can flip
+      // on a data swap exactly like the nullable one.
+      if (key?.kind === "str" && frame) {
+        const col = frame.columns.get(key.value);
+        if (col && keyScore(col) < 0) {
+          marks.push({
+            kind: "high-cardinality-key",
+            column: key.value,
+            cardinality: col.cardinality,
+            rows: col.rows,
+          });
+        }
+      }
       return record(node, ana, ctx, output, marks);
     }
 
