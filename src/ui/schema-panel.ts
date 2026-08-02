@@ -49,7 +49,7 @@ function attemptRow(col: string, a: DetectorAttempt, rows: Row[]): string {
     `<div class="schema-attempt ${cls}">` +
     `<span class="schema-glyph">${GLYPH[a.verdict]}</span>` +
     `<span class="schema-detname">${esc(a.name)}</span>` +
-    `<span class="schema-detail">${esc(a.detail)}</span>${action}` +
+    `<span class="schema-detail-wrap"><span class="schema-detail">${esc(a.detail)}</span>${action}</span>` +
     `</div>`
   );
 }

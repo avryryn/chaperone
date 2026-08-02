@@ -1,0 +1,182 @@
+\documentclass[acmsmall]{acmart}
+
+%% Remove ACM reference format / copyright boilerplate for a submission draft.
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{graphicx}
+\usepackage{xspace}
+
+\newcommand{\sysname}{\textsc{Chaperone}\xspace}
+
+\begin{document}
+
+\title{Live, Data-Derived Schema Feedback}
+
+%% For anonymous submission:
+\author{Anonymous Author(s)}
+%% For the camera-ready, replace the above with real author blocks, e.g.:
+% \author{First Last}
+% \affiliation{%
+%   \institution{Institution}
+%   \city{City}
+%   \country{Country}}
+% \email{email@example.com}
+
+\begin{abstract}
+Most type systems check a program against a schema written once, before the data's real shape is known, and never revisited. When the data drifts, the code stays ``well-typed'' by that stale definition while quietly producing wrong, sometimes costly, results. We show that a hole's expected type can instead be read from the live data flowing through it, and re-derived on every keystroke and every data swap. We realize this in \sysname, a typed-hole editor for free-text pandas code that ports Hazel's typed-hole discipline onto plain pandas but sources each hole's type from data rather than a declaration. As a user types, \sysname infers rich, data-derived types at each hole from the concrete rows in scope and checks operations against them before anything runs, so a hole that would otherwise silently concatenate a column of email addresses into garbage gets flagged as it's written instead. Swapping the underlying file re-derives every downstream hole's expectation live, with the code itself unchanged (i.e., live, incomplete-program feedback extended to incomplete schemas.) The paper describes the implemented system, including a type-derivation trace that explains why a column got the type it did, and situates it against prior typed-hole and data-typing work. It closes on the question \sysname raises about how programmers organize code once schema feedback is itself live.
+\end{abstract}
+
+\maketitle
+
+%% ---------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+Type systems usually check a program against a single, fixed declaration. Someone writes a schema down, often early, before the shape of the data is fully known, and the code built against it gets checked once against that expectation. But the data a program consumes rarely stays still, especially in industry settings. A column gets renamed upstream. A currency field starts admitting nulls it never had before. None of that triggers a re-check, because nothing about the code itself has changed. The result is a silent divergence, where code stays ``well-typed'' by the only definition available to it while its relationship to the data flowing through it quietly turns false.
+
+This isn't for lack of tooling. Python's data ecosystem already has libraries that check dataframes against a schema; pandera~\cite{pandera}, for instance, lets a user declare a schema once, as a class, and validates dataframes against it, though that validation happens at runtime against a schema the programmer still has to write by hand. Strictly Typed Pandas~\cite{stp} takes a similar approach, enforcing a caller-provided schema at construction time. Even mypy, through the pandas-stubs project~\cite{pandasstubs}, stops short of modeling column-level types at all. pandas' own dtype inference only distinguishes machine representations (int64, float64, object), so an email address, a state abbreviation, and a customer ID all collapse into the same object dtype, and even that runs only after the data is loaded, not at the cursor as the code referencing it gets written. What every one of these tools shares is a schema declared before it can check anything, or no column-level model at all, and feedback that arrives only after the data is loaded. The missing piece is timing and source together—feedback that updates live, as the programmer writes and before anything runs, derived from the data itself rather than declared.
+
+A different line of work sidesteps the declare-then-check cycle entirely, by changing what ``checking'' means in the first place. Live programming environments~\cite{tanimoto} give programmers continuous feedback about a program's behavior as it's written, instead of only after it runs to completion. Hazel~\cite{hazel} is the sharpest realization of this idea for a statically typed language, representing incomplete or inconsistent code with typed holes—placeholders that still carry a type, inferred from the surrounding context—rather than rejecting it outright. An editor can flag an error at a hole or evaluate the program around it, before the program is finished. A hole's type in Hazel still comes from the same place every other type in the language comes from, though, namely the program's declared signatures and the bidirectional type checking built on top of them. Liveness, so far, has been a property of incomplete programs—not incomplete schemas.
+
+\sysname illustrates what happens when a hole's type comes from that second source instead, namely the data flowing through the program at the point where the hole sits, rather than a declaration. It's a small editor for free-text pandas code that gives the same live, typed-hole feedback Hazel provides, except the expected type at each hole is inferred from the concrete rows of the CSV currently in scope, not a signature the programmer wrote. A column's type is discovered, not asserted. \texttt{order\_id} becomes a Key, \texttt{amount\_usd} a Currency with a non-negative range, and \texttt{region} a small Categorical. Those inferred types drive the same context inspector, squiggle, and completion machinery Hazel uses for declared ones, and because the type is discovered instead of declared, it can change too. Swap the underlying file for one where a column's shape differs, and every downstream hole's expectation re-derives, live, with the code itself untouched. The paper's move is to port the discipline of live, typed-hole feedback into a setting where a type's source is the data, not the programmer's signature.
+
+
+%% ---------------------------------------------------------------------
+\section{System}
+\label{sec:section2}
+
+\sysname is a browser-only TypeScript editor (Monaco-based, no backend) built over a small pandas-like DSL that supports variable assignment, column indexing, and a handful of chained methods such as \texttt{groupby}, \texttt{sum}, and \texttt{mean}. Loading a CSV produces a schema, one rich, data-derived type per column, such as \texttt{amount\_usd: Currency[USD] (}\ensuremath{\geq}\texttt{0)}, rather than the raw machine dtype (int64, float64, object) pandas itself would report. Every keystroke re-parses the program and walks it twice against that schema. A \emph{type thread} decides what each hole and operation is allowed to mean; a \emph{value thread} computes what the program's live rows are, with each hole closing over the DataFrame currently in scope. The two walks share one parsed program and one schema, so they can't drift from each other by construction, and the type thread's judgments and the value thread's live numbers always describe the same hole. The rest of this section works through how that schema gets derived from data, how it drives feedback at a hole, and how it drives live, hole-tolerant evaluation of the program's result.
+
+\subsection{Deriving a Schema from Data}
+\label{sec:subsection2-1}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.5\linewidth]{../figures/schema-panel.png}
+  \caption{The schema panel for \texttt{sales.csv}: each column's inferred type alongside why it rejected more refined checks first.}
+  \label{fig:schema-panel}
+\end{figure}
+
+Each column's type comes from the rows themselves. A CSV load samples the file's non-null values per column and runs them through a fixed cascade of detectors, refinements tried before their generalizations (a Key check before a plain int, a Currency check before a plain float), and the first detector to accept the column wins. \texttt{order\_id} passes the key check because every sampled value is a unique, non-null integer. \texttt{customer\_email} passes the email check because every value matches the shape of an address. A column with no non-null values in the sample accepts nothing, since with zero evidence the type stays unknown instead of defaulting to a vacuous refinement. One detector reads more than the values. Currency can't be told apart from an ordinary float on shape alone (nothing about \texttt{19.99} says dollars), so that check also reads the column's name against a small set of currency-suggestive substrings, while still requiring the values themselves to carry the money shape (all numeric, with at least one decimal), so an integer column merely named \texttt{total\_items} doesn't get swept in. What comes out is a per-column type, richer than any dtype pandas itself reports, carrying element kind, nullability, null count, and sample cardinality alongside it. This schema, not a declaration, is what everything else in the paper hangs off of.
+
+\subsection{The Type-Derivation Trace}
+\label{sec:subsection2-2}
+
+\texttt{traceColumn} runs the identical cascade as the inference pass above, but records the walk itself instead of just its outcome. Every detector gets tried in the same fixed order, and each rung is kept as a verdict, either winner, rejected (with its specific reason), or not-reached once an earlier rung has already won. Expanding a column's entry in the schema panel surfaces this trace. \texttt{order\_id} wins immediately on the first rung tried, Key, with no further detectors run. Figure~\ref{fig:trace} shows two columns where that doesn't happen. \texttt{customer\_email} fails Key (\texttt{"ada@lovelace.io" isn't an integer}) and Currency in turn before Email wins; \texttt{order\_date} falls through those same two rejections plus one more, Email, before Date accepts it. When every rung rejects, the string fallback wins by default, and its evidence line says so explicitly instead of failing silently. A rejection with a specific offending value carries that value forward, so any such rung also renders a "treat as null" action, and clicking it coerces exactly that value and reruns the cascade live. The trace is a lever on the schema, not just an explanation of it. It and the inference in \S\ref{sec:subsection2-1} are two views of one walk, not two implementations; both iterate the same detector list in the same order, so the type a column ends up with and the reason the panel gives for it can't disagree.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.4\linewidth]{../figures/trace-panel.png}
+  \caption{Reasoning expanded for \texttt{customer\_email} and \texttt{order\_date}: each rung marked won, rejected with its reason, or not-reached.}
+  \label{fig:trace}
+\end{figure}
+
+\subsection{Hole-Tolerant Evaluation}
+\label{sec:subsection2-3}
+
+\begin{sloppypar}
+The type thread flags a mismatch before anything runs; the value thread shows what running it would actually produce anyway. Figure~\ref{fig:email-blob} is both at once. \texttt{df.groupby\allowbreak("region")\allowbreak["customer\_email"]\allowbreak.sum()} squiggles at \texttt{customer\_email} because Currency and Email don't meet on \texttt{sum}, but the result pane below it doesn't wait for a fix. It evaluates the hole as written and shows exactly what the mismatch produces—one string of concatenated addresses per region, a sum in name only. Nothing about the type judgment blocks the value from computing; both threads (\S\ref{sec:section2}) run over the same program regardless of whether it type-checks, the same tolerant-evaluation commitment Hazel makes for incomplete programs, extended here to a program that's complete but wrong. A declared schema could raise the same type error; only a live value thread shows the programmer the concatenated garbage before they've run anything themselves.
+\end{sloppypar}
+
+%% ------------------------- FIGURE (standalone, not wrapped: wide/short aspect) -------------------------
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.7\linewidth]{../figures/email-blob-error.png}
+  \caption{The \texttt{email\_blob} example: a squiggle explains why \texttt{sum} doesn't type-check, while the live result pane below shows what running it anyway produces.}
+  \label{fig:email-blob}
+\end{figure}
+%% --------------------------------------------------------------------------------
+
+%% ---------------------------------------------------------------------
+\section{Related Work}
+\label{sec:section3}
+
+\paragraph{Hazel and the Typed-Hole Discipline.} \sysname's typed holes descend from Hazelnut~\cite{hazelnut}, the bidirectionally typed structure-editor calculus Hazel itself extends. There, a hole is a well-typed placeholder rather than a parse error, and edits get checked incrementally against the surrounding context instead of only at a completed program. \sysname skips Hazelnut's other defining commitment, though, namely structure editing, where every edit action produces a syntactically well-formed term by construction. Its editor is free-text Monaco, and a hole is just whatever region of the program the type and value threads (\S\ref{sec:section2}) can't yet give a concrete answer for. What survives the transplant is the judgment discipline—consistency-as-\emph{meet} rather than strict equality, and an \texttt{Unknown} type carrying the same distinctions Hazel's does. \sysname doesn't need a new hole calculus for this; it just changes what a hole's type is derived \emph{from}.
+
+\paragraph{Typing Data Without a Declaration.} The closest prior art is F\# type providers~\cite{typeproviders}, and specifically the shape-inference algorithm behind F\# Data~\cite{fsharpdata}, which already infers a structural type from sample JSON/CSV/XML records. It unifies primitive types across samples (an \texttt{int} sample and a \texttt{float} sample unify to \texttt{float}) and turns a field missing from some samples into an optional field rather than a type error. That's a real precedent for \S\ref{sec:subsection2-1}'s claim that a type can come from data instead of a declaration. What differs is where and when that inference happens. A type provider runs once, at compile time, generating an ordinary static F\# type that the F\# compiler then checks the same way it checks any other declared type. That's the same declare-then-check shape \S\ref{sec:intro} already raises. The declaration is auto-generated from a sample instead of hand-written, but it's still a declaration. Nothing about the type revisits itself as the programmer edits, and nothing re-derives if the underlying data later changes shape. A type provider's soundness guarantee is explicitly conditional on future data matching the shape of the samples it saw once. \sysname never generates a static declaration at all. The schema gets recomputed at the hole on every keystroke and every data swap, with no compilation step in between. \sysname's delta over type providers isn't that shape inference from data is new—it's deriving that shape \emph{live}, at a hole, rather than once, ahead of time.
+
+\paragraph{Rich, Declared Table Types.} A separate line of work asks how expressive a \emph{declared} table type can be, rather than how it might be inferred. Types for Tables~\cite{typesfortables} points out that papers proposing rich type systems for tabular operations are hard to compare against each other, since each picks its own subset of operations and its own notion of ``type.'' It introduces B2T2, a benchmark of table operations, a corpus of table-related program errors, and a datasheet format, as a common instrument for judging both the expressive power and the diagnostic quality of a table type system. Dependently Typed Tables~\cite{depttables} takes up that instrument directly. It implements a tabular-data library in Lean, verifies it against B2T2, and shows column-level guarantees far richer than \sysname's flat schema are achievable statically, at the cost of a full dependent type written once, ahead of time, in a host language \sysname's browser setting doesn't have. Both papers point at the same underlying fact. A schema's \emph{richness} and a schema's \emph{source} are separate axes. \sysname trades the dependently typed corner's expressiveness for deriving a schema from data and re-deriving it live, at a hole, instead of declaring it once. B2T2's benchmark methodology is also a natural instrument for \sysname itself, though nobody's tried it yet. Its groupby/aggregation coverage is a small slice of B2T2's operation set, and the datasheet format is a plausible way to report that coverage precisely in a future revision.
+
+\paragraph{Live Notebooks and Learned Type Detection.} Wrattler~\cite{wrattler} is the closest existing system to live feedback in a data-oriented notebook. It re-evaluates a dependency graph of notebook cells as inputs change, propagating updates without a manual re-run. That liveness operates over the notebook's dataflow graph, not a type. A cell's provenance is a re-run history, not an inspectable derivation of why a value has the shape it does. \sysname's derivation trace (\S\ref{sec:subsection2-2}) is the piece Wrattler has no analog for. A hand-written cascade isn't the only way to recover a column's semantic type, though—Sherlock~\cite{sherlock} and similar systems train a classifier over hundreds of thousands of labeled columns to predict a semantic type directly from values, generalizing past cases no fixed cascade anticipated, at the cost of a rejected-hypothesis trace, which a learned classifier has no notion of. The cascade in \S\ref{sec:subsection2-1} is more brittle and more hand-tuned, but every verdict comes with a falsifiable, cell-level reason. That trade, inspectability for robustness, is the honest cost of the design in \S\ref{sec:subsection2-2}.
+
+%% ---------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\sysname's rigor claim and its implementation are two different things. The object type system, Hazel's statics discipline with its collapsed \texttt{ana}/\texttt{syn-switch} mode and consistency-as-\emph{meet}, is ported faithfully from Hazel's own formalization~\cite{hazel}. That's where the soundness claim lives, and it holds independent of host language. TypeScript is substrate, not proof. It was chosen because free-text, keystroke-level liveness in a browser needs a real editor and a real runtime, not because its own type-checker does any work toward \sysname's judgments.
+
+The rigor claim is genuinely thinner in the object system itself, not its host. The \emph{meet} in the current implementation is flat. A Currency and a Float meet to a Float, an Email and a String meet to a String, and that's the end of it. Nullability, numeric ranges, and units like Currency's non-negative bound are tracked as metadata alongside a column's kind, not enforced \emph{through} an operation the way a refinement type would be. Nothing today stops a hole from summing a Currency column against an unconstrained Float column and calling the meet sound. The Currency detector's name-substring heuristic (\S\ref{sec:subsection2-1}) is a second cost in the same direction. It's real information, but it's exactly the kind of signal a hand-tuned cascade can get wrong on a column whose name the substring list doesn't anticipate. A learned classifier like Sherlock's wouldn't be surprised there, and a declared schema would sidestep the problem entirely by just being told. Both gaps are closeable, and neither is a soundness claim \sysname currently makes; we name them here so \S\ref{sec:section3}'s comparisons aren't read as claiming a system further along than the one that exists.
+
+Setting the closeable gaps aside, the more interesting question \sysname raises is less about a shortfall in this implementation than about the workflow an implementation like it, done well, would produce. Hazel and other live-programming work treat liveness as a property of incomplete programs. A hole gets feedback because the program around it hasn't been finished yet, not because anything is expected to change once it has been. \sysname's holes stay live even after the program is complete. What's provisional is the schema underneath, not the code, and a schema doesn't reach a finished state the way a function body does. The next CSV can always look different. That reframes what a hole is for. In Hazel, a hole disappears once the programmer fills it in. In \sysname, filling in the code around a hole doesn't retire the hole's liveness, because the thing the hole was ever provisional about, what the data looks like, was never something the programmer's edit could settle. It isn't obvious yet what programmers do with that. Do the defensive checks people currently write by hand to guard against upstream drift become redundant once the editor already surfaces the same information live, at the point of writing? Or do they persist anyway, as executable documentation the editor's feedback doesn't replace? This paper closes on that question without answering it, using \sysname as a small enough instance of live, revisable-schema feedback to ask it concretely rather than in the abstract.
+
+%% ---------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+\sysname takes one piece of Hazel's typed-hole discipline and changes where a hole's type comes from---from a declaration the programmer writes to the data flowing through the hole itself. The move is narrow by design, and what it buys in exchange is a liveness prior systems in this space don't have. \sysname's schema re-derives on every keystroke and every data swap, and the type-derivation trace (\S\ref{sec:subsection2-2}) keeps a rejected hypothesis inspectable rather than silent, at the cost of a hand-tuned cascade in place of a learned or dependently typed one. Future work follows from \S\ref{sec:discussion}. A refinement lattice in place of the flat \emph{meet} closes the soundness gap, B2T2, as \S\ref{sec:section3} notes, is the ready-made instrument for it, and a fragment-registry restructuring is the path forward. The real question: what a programmer does differently once schema feedback is live rather than fixed.
+
+%% ---------------------------------------------------------------------
+%% References. Two options:
+%%   (1) Fill in the inline \thebibliography below, or
+%%   (2) Switch to BibTeX: replace the block below with
+%%       \bibliographystyle{ACM-Reference-Format}
+%%       \bibliography{references}
+%% ---------------------------------------------------------------------
+
+\begin{thebibliography}{99}
+
+\bibitem{pandera}
+pandera. Union.ai open-source project. Schema-based dataframe validation for pandas, polars, dask, modin, ibis, and pyspark.
+\url{https://github.com/unionai-oss/pandera}
+
+\bibitem{stp}
+Nanne Aben. strictly\_typed\_pandas: a \texttt{DataSet} subclass of \texttt{pd.DataFrame} validated against a caller-supplied schema at construction.
+\url{https://github.com/nanne-aben/strictly_typed_pandas}
+
+\bibitem{pandasstubs}
+VirtusLab. pandas-stubs: \texttt{.pyi} stub files enabling mypy to type-check pandas method calls.
+\url{https://github.com/VirtusLab/pandas-stubs}
+
+\bibitem{tanimoto}
+Steven L. Tanimoto. 2013. A Perspective on the Evolution of Live Programming. In \emph{2013 1st International Workshop on Live Programming (LIVE)}. IEEE.
+\url{https://ieeexplore.ieee.org/document/6617346/}
+
+\bibitem{hazel}
+Cyrus Omar, Ian Voysey, Ravi Chugh, and Matthew A. Hammer. 2019. Live Functional Programming with Typed Holes. \emph{Proc. ACM Program. Lang.} 3, POPL, Article 14 (January 2019).
+\url{https://dl.acm.org/doi/abs/10.1145/3290327}
+
+\bibitem{hazelnut}
+Cyrus Omar, Ian Voysey, Michael Hilton, Jonathan Aldrich, and Matthew A. Hammer. 2017. Hazelnut: A Bidirectionally Typed Structure Editor Calculus. In \emph{Proceedings of the 44th ACM SIGPLAN Symposium on Principles of Programming Languages (POPL 2017)}.
+\url{https://dl.acm.org/doi/10.1145/3009837.3009900}
+
+\bibitem{typeproviders}
+Don Syme, Keith Battocchi, Kenji Takeda, Donna Malayeri, et al. 2012. Strongly-Typed Language Support for Internet-Scale Information Sources. Technical Report MSR-TR-2012-101, Microsoft Research.
+\url{https://www.microsoft.com/en-us/research/publication/f3-0-strongly-typed-language-support-for-internet-scale-information-sources/}
+
+\bibitem{fsharpdata}
+Tomas Petricek, Gustavo Guerra, and Don Syme. 2016. Types from Data: Making Structured Data First-Class Citizens in F\#. In \emph{Proceedings of the 37th ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI 2016)}.
+\url{https://dl.acm.org/doi/10.1145/2908080.2908115}
+
+\bibitem{wrattler}
+Tomas Petricek, James Geddes, and Charles A. Sutton. 2018. Wrattler: Reproducible, Live and Polyglot Notebooks. In \emph{10th USENIX Workshop on the Theory and Practice of Provenance (TaPP 2018)}.
+\url{https://www.usenix.org/conference/tapp2018/presentation/petricek}
+
+\bibitem{typesfortables}
+Kuang-Chen Lu, Ben Greenman, and Shriram Krishnamurthi. 2022. Types for Tables: A Language Design Benchmark. \emph{The Art, Science, and Engineering of Programming} 6, 2, Article 8 (2022).
+\url{https://arxiv.org/abs/2111.10412}
+
+\bibitem{depttables}
+Joseph Rotella. 2024. Dependently Typed Tables. Undergraduate honors thesis, Brown University.
+\url{https://cs.brown.edu/media/filer_public/b8/d7/b8d70bb1-9c0e-467f-aec6-aaf42019f169/rotellajoseph.pdf}
+
+\bibitem{sherlock}
+Madelon Hulsebos, Kevin Hu, Michiel Bakker, Emanuel Zgraggen, Arvind Satyanarayan, Tim Kraska, {\c C}a{\u g}atay Demiralp, and C{\'e}sar Hidalgo. 2019. Sherlock: A Deep Learning Approach to Semantic Data Type Detection. In \emph{Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery \& Data Mining (KDD 2019)}.
+\url{https://dl.acm.org/doi/10.1145/3292500.3330993}
+
+\end{thebibliography}
+
+\end{document}
