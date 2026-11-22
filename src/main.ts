@@ -44,13 +44,19 @@ let sampleSize: number | null = null; // rows visible for the ACTIVE file; null 
 
 const select = document.getElementById("data-source") as HTMLSelectElement;
 
-/** The active dataset, recomputed fresh on every call — cheap by design (see
- *  infer.ts), so truncating rows or coercing a value to null just re-runs
- *  inference rather than needing its own cache-invalidation story. */
+/** The active dataset. Inference only depends on the file, the row count, and
+ *  the coercions, so it's cached on those and a keystroke reuses it (it used
+ *  to re-infer 4x per edit; see bench/latency.ts). */
+let coercionVersion = 0; // bumped on every coercion change
+let cached: { key: string; data: Dataset } | null = null;
+const dataKey = () => `${select.value}|${sampleSize}|${coercionVersion}`;
 function activeData(): Dataset {
+  const key = dataKey();
+  if (cached?.key === key) return cached.data;
   const full = DATA.get(select.value)!;
   const rows = sampleSize !== null ? full.rows.slice(0, sampleSize) : full.rows;
-  return { schema: inferFrame(rows, coercions.get(select.value)), rows };
+  cached = { key, data: { schema: inferFrame(rows, coercions.get(select.value)), rows } };
+  return cached.data;
 }
 
 function addCoercion(file: string, column: string, value: string): void {
@@ -59,11 +65,13 @@ function addCoercion(file: string, column: string, value: string): void {
   let values = byColumn.get(column);
   if (!values) byColumn.set(column, (values = new Set()));
   values.add(value);
+  coercionVersion++;
   notebook.recompute();
 }
 
 function removeCoercion(file: string, column: string, value: string): void {
   coercions.get(file)?.get(column)?.delete(value);
+  coercionVersion++;
   notebook.recompute();
 }
 
@@ -150,7 +158,11 @@ function recordFlip(file: string, column: string, winnerName: string, atRow: num
   logs.set(column, [...(logs.get(column) ?? []), `${prev} → ${winnerName} at row ${atRow}`]);
 }
 
+// The panel only depends on the data, so a keystroke skips re-tracing.
+let panelKey: string | null = null;
 function updateSchemaPanel() {
+  if (panelKey === dataKey()) return;
+  panelKey = dataKey();
   const { schema, rows } = activeData();
   const overrides = coercions.get(select.value);
   const atRow = sampleSize ?? rows.length;
