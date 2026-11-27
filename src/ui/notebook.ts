@@ -63,8 +63,7 @@ export class Notebook {
 
   constructor(
     private readonly host: HTMLElement,
-    /** Live data by filename; the host resolves every filename to the ACTIVE
-     *  dataset, which is what makes the data-source swap move the numbers. */
+    /** Live data by filename: what each pd.read_csv("…") reads. */
     private readonly getData: () => Map<string, Dataset>,
   ) {
     // One registration serves every cell: providers resolve state by model.

@@ -40,7 +40,7 @@ function analyze(src: string) {
   };
 }
 
-const SETUP = `df = load("sales.csv")\n`;
+const SETUP = `df = pd.read_csv("sales.csv")\n`;
 
 describe("email into .sum() — caught before running", () => {
   const a = analyze(
@@ -136,7 +136,7 @@ describe("bidirectional expectation at the [.] pick feeding .sum()", () => {
 
 describe("the data-swap beat — same code, q4 data", () => {
   const a = analyze(
-    `df = load("sales_q4.csv")\n` +
+    `df = pd.read_csv("sales_q4.csv")\n` +
       `monthly = df.groupby("region")["amount_usd"].sum()`,
   );
 

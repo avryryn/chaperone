@@ -26,7 +26,7 @@ import type { FrameType, SchemaType } from "../src/core/schema";
 
 // The script of Section 3 of the writing sample.
 const CELLS = [
-  `df = load("orders.csv")`,
+  `df = pd.read_csv("orders.csv")`,
   `revenue = df.groupby("region")["amount_usd"].sum()`,
   `units = df.groupby("region")["quantity"].sum()`,
 ];

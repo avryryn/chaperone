@@ -32,7 +32,7 @@ function sumByRegion(file: string): Map<string, number> {
   return out;
 }
 
-const SETUP = `df = load("sales.csv")\n`;
+const SETUP = `df = pd.read_csv("sales.csv")\n`;
 
 describe("real per-group sums", () => {
   const v = run(SETUP + `monthly = df.groupby("region")["amount_usd"].sum()`);
@@ -54,7 +54,7 @@ describe("real per-group sums", () => {
 
 describe("the data-swap beat — same code, q4 data skips the 3 nulls", () => {
   const v = run(
-    `df = load("sales_q4.csv")\n` +
+    `df = pd.read_csv("sales_q4.csv")\n` +
       `monthly = df.groupby("region")["amount_usd"].sum()`,
   );
   const expected = sumByRegion("sales_q4.csv");
@@ -152,7 +152,7 @@ describe("a 'treat as null' coercion reaches .sum()", () => {
     const schema = inferFrame(rows, new Map([["amount_usd", new Set(["n/a"])]]));
     expect(schema.columns.get("amount_usd")!.elem.kind).toBe("currency");
     const data = new Map([["t.csv", { schema, rows }]]);
-    const v = evalProgram(parse(`load("t.csv").groupby("region")["amount_usd"].sum()`), data).last;
+    const v = evalProgram(parse(`pd.read_csv("t.csv").groupby("region")["amount_usd"].sum()`), data).last;
     if (v.kind !== "aggregated") throw new Error("not aggregated");
     expect(v.perGroup.get("EU")).toBe(5.5);
     expect(v.perGroup.get("NA")).toBe(12.25);

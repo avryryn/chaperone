@@ -16,7 +16,7 @@ const read = (name: string) =>
 const DATA = new Map([["sales.csv", loadCSV(read("sales.csv"))]]);
 const render = (src: string) => renderResult(evalProgram(parse(src), DATA).last);
 
-const SETUP = `df = load("sales.csv")\n`;
+const SETUP = `df = pd.read_csv("sales.csv")\n`;
 
 describe("aggregated rendering", () => {
   it("a null group renders the ⬚ gap with a result-gap cell", () => {

@@ -4,7 +4,7 @@ Source of truth for the writing sample's §3. Facts only, read from `src/core/` 
 
 ## 0. The language Chaperone checks (`parse.ts`)
 - Statements: `name = expr` or a bare `expr`, one per line. Cells chain: bindings from earlier cells are visible later (`notebook.ts` threads `env` through both walks).
-- Expressions (6): `load("file")`, variable, string literal, index `e[arg]`, method call `e.m(args)`, empty hole.
+- Expressions (6): `pd.read_csv("file")`, variable, string literal, index `e[arg]`, method call `e.m(args)`, empty hole.
 - Methods with typing rules: `groupby`, `sum`, `mean`. Any other method: children are still walked, the result synthesizes the unknown type (no error).
 - The scanner is tolerant and never throws. An empty right-hand side parses as a hole.
 
@@ -59,7 +59,7 @@ The code's own comment says this is "NOT a true lattice glb." It plays meet's ro
 ⚠ The LIVE Discussion says "A Currency and a Float meet to a Float." That's wrong twice over. In the code the pair is a mismatch, and returning Float would be a join anyway. No current rule puts a concrete column or a frame in the expected position (every `go` call in statics.ts passes `synSwitch`, `column-name`, or `numeric-column`). So the column-against-column and frame-against-frame cases of `meet`, and the "under a column expectation" branches of the string-literal and index rules, are unreachable today.
 
 **Rules per construct:**
-- `load(f)`: synthesizes f's frame type, or unknown if the file isn't loaded.
+- `pd.read_csv(f)`: synthesizes f's frame type, or unknown if the file isn't loaded.
 - `var x`: synthesizes x's type from env. If x isn't bound, the type is unknown and a `free-column` mark is added.
 - String literal `"c"`:
   - If the expected type is `numeric-column` or a column, it synthesizes Γ(c), so `meet` checks it.

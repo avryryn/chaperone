@@ -32,7 +32,7 @@ type Script = { src: string; refs: string[]; agg: string | null; aggFrame: boole
 
 function scripts(): Script[] {
   const out: Script[] = [];
-  const L = `df = load("f.csv")\n`;
+  const L = `df = pd.read_csv("f.csv")\n`;
   for (const op of ["sum", "mean"]) {
     for (const c of names) {
       out.push({ src: L + `x = df["${c}"].${op}()`, refs: [c], agg: c, aggFrame: false });

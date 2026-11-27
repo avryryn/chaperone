@@ -13,9 +13,9 @@ finish typing. That's value liveness (moving numbers), not just type liveness.
 
 ## The two beats
 
-- **Data-swap.** The app opens on `orders.csv` with a revenue and a units script.
-  Switch the data source to `orders_q4.csv`, the next quarter's export: the code is
-  untouched, `amount_usd` is gone, `amount` and `currency` are new, and some
+- **Data-swap.** The app opens on `df = pd.read_csv("orders.csv")` with a revenue and
+  a units cell. Change that path to `orders_q4.csv`, the next quarter's export: the
+  analysis cells are untouched, `amount_usd` is gone, `amount` and `currency` are new, and some
   quantities read `N/A`. The drift banner names each column change and the line it
   broke. (`sales.csv` → `sales_q4.csv` is the older, smaller version of this demo.)
 - **Type error, made concrete.** Type `…["customer_email"].sum()`: a red squiggle

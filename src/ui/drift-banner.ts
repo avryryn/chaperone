@@ -40,7 +40,7 @@ function effect(flips: FlipView[]): { severity: "dead" | "warn"; verb: string } 
       severity: "dead",
       // Only .sum() concatenates strings; any other aggregation just fails.
       verb: flips.every((f) => f.method === "sum")
-        ? "now concatenate strings, not a number"
+        ? "now concatenates strings, not a number"
         : "now aggregate a non-numeric column",
     };
   const nul = marks.find((m) => m.kind === "nullable-aggregation");

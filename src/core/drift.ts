@@ -90,8 +90,8 @@ function markKey(m: Mark): string {
 }
 
 /** Re-check the SAME program against both schemas and return the nodes that gain
- *  a mark under `after`. The data swap maps every filename to the active dataset
- *  (mirroring main.ts), so `load("sales.csv")` resolves to the swapped schema.
+ *  a mark under `after`. main.ts maps every filename to the baseline schema on
+ *  the `before` side, so the cells are re-checked as if they still read it.
  *  The optional envs let a notebook diff one cell at a time while variable
  *  bindings from earlier cells stay in scope on both sides. */
 export function diffMarks(

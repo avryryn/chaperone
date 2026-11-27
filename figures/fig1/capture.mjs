@@ -8,7 +8,7 @@ const exe = process.env.CHROME ?? process.env.HOME + "/Library/Caches/ms-playwri
 const b = await chromium.launch({ executablePath: exe });
 const p = await b.newPage({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 3 });
 const url = (cells) => "http://localhost:5199/?baseline=orders.csv&cells=" + encodeURIComponent(cells.join("\n"));
-const LOAD = 'df = load("orders.csv")';
+const LOAD = 'df = pd.read_csv("orders.csv")';
 const REV = 'revenue = df.groupby("region")["amount_usd"].sum()';
 const UNITS = 'units = df.groupby("region")["quantity"].sum()';
 // Figure-only chrome: a narrow notebook column, no add/delete buttons.
@@ -59,16 +59,16 @@ await p.waitForTimeout(400);
 await insp.evaluate((e) => (e.style.visibility = "hidden"));
 await shot("a-preview", [cell2.locator(".result-table")], 8);
 
-// (c) The finished script; the user selects the next quarter's export.
+// (c) The finished script; the user points cell 1 at the next quarter's export.
+// The drift shot spans banner → cell 3, so the edited path is in frame.
 await open([LOAD, REV, UNITS], " .cell:first-child .cell-result { display: none; }");
+const cell1 = p.locator(".cell").nth(0);
+await cell1.locator(".view-lines").click();
+await p.keyboard.press("End");
+for (let i = 0; i < 6; i++) await p.keyboard.press("ArrowLeft"); // before .csv")
+await p.keyboard.type("_q4");
 await p.mouse.click(5, 880); // blur editors
-const sel = p.locator("#data-source");
-await p.selectOption("#data-source", "orders_q4.csv");
 await p.waitForTimeout(800);
-const [sx, sy] = await center(sel);
-await drawCursor(sx + 40, sy - 6);
-await shot("c1-select", [sel, p.locator(".fig-cursor")], 4);
-await clearCursor();
 await shot("c2-drift", [p.locator("#drift-banner"), p.locator(".cell").nth(2)]);
 
 // (d) Show reasoning: the trace for quantity, pointer on the repair.

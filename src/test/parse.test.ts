@@ -12,10 +12,10 @@ const onlyStmt = (src: string) => {
 };
 
 describe("the two-step worked example", () => {
-  const src = `df = load("sales.csv")
+  const src = `df = pd.read_csv("sales.csv")
 monthly = df.groupby("region")["amount_usd"].sum()`;
 
-  it("statement 1: df = load(\"sales.csv\")", () => {
+  it("statement 1: df = pd.read_csv(\"sales.csv\")", () => {
     const s = parse(src).stmts[0];
     expect(s.name).toBe("df");
     expect(s.rhs).toMatchObject({ kind: "load", file: "sales.csv" });
@@ -70,7 +70,7 @@ describe("tolerant parsing — incompleteness never throws", () => {
     `monthly = df.groupby("region"`, // missing close paren
     `df.`, // dangling method access
     `df.groupby(`, // open paren, nothing after
-    `= load(`, // malformed assignment
+    `= pd.read_csv(`, // malformed assignment
     ``, // empty
   ];
 

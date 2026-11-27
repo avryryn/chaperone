@@ -37,10 +37,10 @@ describe("diffSchema names what changed between datasets", () => {
 });
 
 describe("diffMarks finds the op whose check flips pass→fail on swap", () => {
-  const SRC = `df = load("sales.csv")\nmonthly = df.groupby("region")["amount_usd"].sum()`;
+  const SRC = `df = pd.read_csv("sales.csv")\nmonthly = df.groupby("region")["amount_usd"].sum()`;
   const program = parse(SRC);
   // Mirror main.ts: every filename resolves to the active dataset's schema, so
-  // load("sales.csv") reads the swapped data.
+  // pd.read_csv("sales.csv") reads the swapped data.
   const frames = (file: string) => new Map([["sales.csv", schema(file)]]);
   const flips = diffMarks(program, frames("sales.csv"), frames("sales_q4.csv"));
 
@@ -57,7 +57,7 @@ describe("diffMarks finds the op whose check flips pass→fail on swap", () => {
 });
 
 describe("renderDrift composes one linked cause→effect row", () => {
-  const SRC = `df = load("sales.csv")\nmonthly = df.groupby("region")["amount_usd"].sum()`;
+  const SRC = `df = pd.read_csv("sales.csv")\nmonthly = df.groupby("region")["amount_usd"].sum()`;
   const program = parse(SRC);
   const frames = (file: string) => new Map([["sales.csv", schema(file)]]);
   // Build the flip views exactly as main.ts does (column + op from attributeFlip,
@@ -109,7 +109,7 @@ describe("stress: a categorical that GROWS (silent-growth gap)", () => {
 });
 
 describe("stress: a measure column corrupted to strings", () => {
-  const SRC = `df = load("sales.csv")\nrevenue = df.groupby("region")["amount_usd"].sum()`;
+  const SRC = `df = pd.read_csv("sales.csv")\nrevenue = df.groupby("region")["amount_usd"].sum()`;
   const program = parse(SRC);
   const frames = (file: string) => new Map([["sales.csv", schema(file)]]);
   const deltas = diffSchema(schema("sales.csv"), schema("sales_corrupt.csv"));
@@ -142,7 +142,7 @@ describe("stress: a measure column corrupted to strings", () => {
 });
 
 describe("severity: a dropped column referenced in code is a hard break, not a warning", () => {
-  const SRC = `df = load("sales.csv")\nblob = df.groupby("region")["customer_email"].sum()`;
+  const SRC = `df = pd.read_csv("sales.csv")\nblob = df.groupby("region")["customer_email"].sum()`;
   const program = parse(SRC);
   const base = schema("sales.csv");
   // Same schema minus customer_email — the column the code still references.

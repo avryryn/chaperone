@@ -16,7 +16,7 @@
 
 \begin{document}
 
-\title{Chaperone: Typing Analysis Scripts as They Are Written}
+\title{Typing Scripts for Analysis}
 
 \author{Avery Reyna}
 \affiliation{%
@@ -25,7 +25,7 @@
   \country{USA}}
 
 \begin{abstract}
-Analysis scripts read files that other people produce and whose shape can change after a script is written. When a column that held only amounts starts to include blanks, a pandas script that sums it keeps running and returns totals that look complete. \sysname is a live editor for pandas-style scripts. It derives a type for each column from the file a script loads and checks the script against those types on every edit, using a bidirectional checker with typed holes. The derived types drive the editor's completions, its error and warning marks, and a result pane that evaluates the script even when it is incomplete or has a type error that would not stop pandas. For each column, a trace shows which of a fixed sequence of type detectors accepted or rejected it and the rows behind each verdict. When the user loads a different file, \sysname re-checks the unchanged script and reports which operations gained a warning or error and the column each one concerns, with that column's change when the schema comparison records one. Because the checker reads only the column types and never the rows, checking takes at most 0.1\,ms at every file size we measured, and an edit, which also evaluates the script, takes about 3\,ms on a 10,000-row file.
+Analysis scripts read files that other people produce and whose shape can change after a script is written. When a column that held only amounts starts to include blanks, a pandas script that sums it keeps running and returns totals that look complete. \sysname is a live editor for pandas-style scripts. It derives a type for each column from the file a script loads and checks the script against those types on every edit, using a bidirectional checker with typed holes. The derived types drive the editor's completions, its error and warning marks, and a result pane that evaluates the script even when it is incomplete or has a type error that would not stop pandas. For each column, a trace shows which of a fixed sequence of type detectors accepted or rejected it and the rows behind each verdict. When the user points the script at a different file, \sysname re-checks the cells that did not change and reports which operations gained a warning or error and the column each one concerns, with that column's change when the schema comparison records one. Because the checker reads only the column types and never the rows, checking takes at most 0.1\,ms at every file size we measured, and an edit, which also evaluates the script, takes about 3\,ms on a 10,000-row file.
 \end{abstract}
 
 \maketitle
@@ -48,7 +48,7 @@ We make the following contributions.
 \begin{itemize}
   \item A bidirectional checker with typed holes for pandas-style scripts, whose context is a schema derived from the loaded file by a fixed sequence of detectors that each record why they accepted or rejected a column (Section~\ref{sec:derive}).
   \item The design of a live editor in which completions are ranked against the type a hole expects, the script is evaluated around its holes, and each derived type comes with a trace that names the value behind every rejected alternative and offers a repair (Section~\ref{sec:example}).
-  \item \emph{Drift attribution}, which re-checks an unchanged script against a newly loaded file and reports each operation that gained a warning or error, along with the column its new mark concerns and that column's change (Sections~\ref{sec:ex-swap} and~\ref{sec:drift}).
+  \item \emph{Drift attribution}, which re-checks a script whose first cell now reads a different file and reports each operation that gained a warning or error, along with the column its new mark concerns and that column's change (Sections~\ref{sec:ex-swap} and~\ref{sec:drift}).
   \item Because the checker reads only column types, checking cost does not depend on file size. We measure this and the cost of an edit, which does grow with the file (Section~\ref{sec:latency}).
 \end{itemize}
 
@@ -74,7 +74,7 @@ This section follows an analyst through a short session, summarized in Figure~\r
 
 \subsection{Loading a File}
 
-The user's first line is \code{df = load("orders.csv")}. The file has 2,000 orders and seven columns. The schema panel shows a type for each column of the selected file. The panel uses display names for the element types of Section~\ref{sec:infer}, such as \code{Key[int]} for \code{key}(\code{int}).
+The user's first line is \code{df = pd.read\_csv("orders.csv")}. The file has 2,000 orders and seven columns. The schema panel shows a type for each column of the file the script reads. The panel uses display names for the element types of Section~\ref{sec:infer}, such as \code{Key[int]} for \code{key}(\code{int}).
 \begin{center}
 \small
 \begin{tabular}{ll}
@@ -106,7 +106,7 @@ In a third cell the user writes \code{units = df.groupby("region")["quantity"].s
 \subsection{Loading the Next Quarter}
 \label{sec:ex-swap}
 
-A quarter later, the user receives \code{orders\_q4.csv}. The pipeline that produces it has changed in the three ways Breck et al.~\cite{breck} report as most common. The column \code{amount\_usd} is missing. Two columns are new, \code{amount} and \code{currency}, because the export now records each order in its own currency. And 21 of the 2,000 orders have \code{N/A} where a quantity should be. The user selects the new file and changes no code.
+A quarter later, the user receives \code{orders\_q4.csv}. The pipeline that produces it has changed in the three ways Breck et al.~\cite{breck} report as most common. The column \code{amount\_usd} is missing. Two columns are new, \code{amount} and \code{currency}, because the export now records each order in its own currency. And 21 of the 2,000 orders have \code{N/A} where a quantity should be. The user changes the path in the first cell to \code{orders\_q4.csv} and leaves the two analysis cells as they are.
 
 \sysname re-derives the schema. Because of the \code{N/A} cells, no detector accepts \code{quantity}, and it becomes a \code{string}. Both aggregation lines now carry errors, and a banner above the notebook names the cause of each (Figure~\ref{fig:overview-drift}). On the revenue line, \code{"amount\_usd"} is marked as an unknown column, and the cell no longer evaluates. pandas would raise a \code{KeyError} on the same line when the script next runs. On the units line, \code{"quantity"} is marked because a string column is not numeric. This is the error pandas would not report. It would run the line and, summing strings, return for each region a concatenation of digits and \code{N/A}, which the result pane shows. With its default settings, pandas instead reads \code{N/A} as missing, and the sum silently leaves out 21 orders, the failure the introduction began with. \sysname's loader treats only empty cells as blank so that an unexpected value such as \code{N/A} shows up as a change of type instead of becoming a null without notice. Under either reading the line is flagged, as an error now and, after the repair in Section~\ref{sec:ex-trace}, as a warning. The two new columns affect no operation in the script, and the banner lists them as context.
 
@@ -131,9 +131,9 @@ The type walk is a bidirectional checker with typed holes (Section~\ref{sec:back
 
 A script is a sequence of statements, each of the form $x = e$ or a bare expression $e$, where
 \[
-e ::= \code{load("}f\code{")} \mid x \mid \code{"}s\code{"} \mid e\code{[}e\code{]} \mid e\code{.}m\code{(}e,\ldots\code{)} \mid \square .
+e ::= \code{pd.read\_csv("}f\code{")} \mid x \mid \code{"}s\code{"} \mid e\code{[}e\code{]} \mid e\code{.}m\code{(}e,\ldots\code{)} \mid \square .
 \]
-Here $\square$ is an empty hole. \code{load} reads a file, $x$ refers to an earlier binding, a string literal names a column, $e\code{[}e\code{]}$ picks a column from a frame, and $e\code{.}m\code{(}\ldots\code{)}$ calls a method. The revenue line from Section~\ref{sec:example}, \code{revenue = df.groupby("region")["amount\_usd"].sum()}, binds \code{revenue} to a call of \code{sum} on a column picked from a call of \code{groupby} on \code{df}. Column names are plain strings, as in pandas, so the literal \code{"amount\_usd"} can stand for a name or for the column it names, and the checker decides which from the expected type (Section~\ref{sec:check}).
+Here $\square$ is an empty hole. \code{pd.read\_csv} reads a file, $x$ refers to an earlier binding, a string literal names a column, $e\code{[}e\code{]}$ picks a column from a frame, and $e\code{.}m\code{(}\ldots\code{)}$ calls a method. The revenue line from Section~\ref{sec:example}, \code{revenue = df.groupby("region")["amount\_usd"].sum()}, binds \code{revenue} to a call of \code{sum} on a column picked from a call of \code{groupby} on \code{df}. Column names are plain strings, as in pandas, so the literal \code{"amount\_usd"} can stand for a name or for the column it names, and the checker decides which from the expected type (Section~\ref{sec:check}).
 
 The parser never fails. It skips characters it does not recognize, ends an unterminated string at the line break, parses an empty or unparseable right-hand side or argument as a hole, and marks as an error any text left on a line after a complete expression. It also accepts single-quoted strings, reads \code{e.m} without parentheses as a call with no arguments, and parses a number literal, which the language does not have, as a hole and marks the number as skipped text. Methods with typing rules are \code{groupby}, \code{sum}, and \code{mean}. For any other method the checker still walks the receiver, so holes inside it receive feedback. Its arguments are visited with no expectation, and the call gets the unknown type. Scripts can be split into notebook cells, and bindings from earlier cells are visible in later ones.
 
@@ -207,7 +207,7 @@ Table~\ref{tab:rules} gives the rule for each construct. The expected type matte
 \toprule
 Construct $e$ & Synthesizes ($\Rightarrow \sigma$) & Expects ($\Leftarrow$) and marks \\
 \midrule
-\code{load("}$f$\code{")} & the frame type of the file selected in the editor, or $\unk$ if $f$ is not a known file name & every known name resolves to the selected file, which is how a new file replaces the old one without editing the script \\
+\code{pd.read\_csv("}$f$\code{")} & the frame type of file $f$, or $\unk$ if $f$ is not a known file name & none \\
 $x$ & the type bound to $x$, or $\unk$ & unbound-name error if $x$ is unbound \\
 \code{"}$s$\code{"} & under a column or \code{numeric} expectation, the column $\Phi(s)$, or $\unk$ if $s \notin \Phi$; otherwise \code{name}$(\Phi)$ & unknown-column error if $\Phi$ is non-empty and $s \notin \Phi$ \\
 $\square$ & $\unk$ & the parent's expectation is shown in the inspector \\
@@ -242,7 +242,7 @@ The string literal is the one construct whose typing depends on its expectation.
 
 Errors come from $\mathit{meet}$, from unbound variables and unknown column names, from text the parser skips, and from indexing or grouping something that is not a frame. The two warnings come from the observed facts in a column type, which $\mathit{meet}$ ignores. An aggregation over a column with blanks is a warning because pandas skips the blanks and the script runs, so the risk is a misleading result. A grouping key is nearly unique if it is a key or its distinct values exceed 90\% of its rows. Both aggregations synthesize the type of the column they aggregate, so the mean of an \code{int} column is typed \code{int}. No current rule reads that type, so no mark depends on it.
 
-\paragraph{What a clean check guarantees.} Take a complete script, one with no holes, that uses only constructs with typing rules: \code{load}, column picks, \code{groupby}, \code{sum}, and \code{mean}. If it checks with no error marks against the schema derived from a file $F$, then evaluating it on $F$ references only columns that $F$ has and aggregates only columns whose non-blank values are all numbers or booleans. Warnings are allowed, so an aggregation may still skip blanks. The property holds because each detector tests every value in view and the checker passes a numeric expectation through picks and grouping to the column it reaches. We test it by enumerating 1,440 scripts over every column name in the files used in this paper, plus one name that appears in none, and checking each against nine files, including the repaired quarterly file of Section~\ref{sec:ex-trace}. The guarantee is relative to $F$. It says nothing about the next file, which is what drift attribution re-checks.
+\paragraph{What a clean check guarantees.} Take a complete script, one with no holes, that uses only constructs with typing rules: \code{pd.read\_csv}, column picks, \code{groupby}, \code{sum}, and \code{mean}. If it checks with no error marks against the schema derived from a file $F$, then evaluating it on $F$ references only columns that $F$ has and aggregates only columns whose non-blank values are all numbers or booleans. Warnings are allowed, so an aggregation may still skip blanks. The property holds because each detector tests every value in view and the checker passes a numeric expectation through picks and grouping to the column it reaches. We test it by enumerating 1,440 scripts over every column name in the files used in this paper, plus one name that appears in none, and checking each against nine files, including the repaired quarterly file of Section~\ref{sec:ex-trace}. The guarantee is relative to $F$. It says nothing about the next file, which is what drift attribution re-checks.
 
 Completions and hints read the same types. For a grouping key, columns are ranked first by cardinality and then by type, preferring categoricals, then dates, then columns with few distinct values. Because cardinality comes first, a date column whose every value is distinct ranks with the identifiers despite its type. For a numeric pick, columns are ranked like the hint below: currencies, then floats, then integers, then keys and booleans, then non-numeric columns. When a numeric expectation fails, the hint names the most amount-like numeric column in scope, preferring currencies, then floats, then integers, then any other numeric column.
 
@@ -256,12 +256,12 @@ The value walk evaluates the script on the loaded rows and never stops at a hole
 \subsection{Drift Attribution}
 \label{sec:drift}
 
-Drift attribution runs on every edit. It reports changes only when the active data differs from a baseline file (\code{orders.csv} in Section~\ref{sec:example}). That happens when the user has selected another file, fewer rows, or values to treat as null. \sysname first compares the baseline file's schema with the active one and reports at most one change per column, the most serious one. In decreasing order of severity, a column can be removed, change its element type (including a currency's sign or denomination), become nullable, or lose categorical members. Added columns are reported too. It then checks each notebook cell against both schemas and keeps the expressions that gained a mark under the active one. Each such expression is attributed to the column its new mark concerns and to its statement's outermost method call, such as the \code{.sum()} on the revenue line. An expression whose new mark names no column, such as a not-a-frame error, is not shown. The banner in Section~\ref{sec:ex-swap} pairs each column change with the operations it affected. Column changes that affect no operation in the script, such as the new \code{amount} and \code{currency} columns, are listed as context.
+Drift attribution runs on every edit. It reports changes only when the active data differs from a baseline, the file the script read when it was opened (\code{orders.csv} in Section~\ref{sec:example}). That happens when the script reads another file or the user has chosen fewer rows or values to treat as null. \sysname first compares the baseline file's schema with the active one and reports at most one change per column, the most serious one. In decreasing order of severity, a column can be removed, change its element type (including a currency's sign or denomination), become nullable, or lose categorical members. Added columns are reported too. It then checks each notebook cell twice, once as if the script still read the baseline file and once against the file it now reads, and keeps the expressions that gained a mark under the active one. Each such expression is attributed to the column its new mark concerns and to its statement's outermost method call, such as the \code{.sum()} on the revenue line. An expression whose new mark names no column, such as a not-a-frame error, is not shown. The banner in Section~\ref{sec:ex-swap} pairs each column change with the operations it affected. Column changes that affect no operation in the script, such as the new \code{amount} and \code{currency} columns, are listed as context.
 
 \subsection{What Is Recomputed When}
 \label{sec:recompute}
 
-Every edit re-parses all cells and re-runs both walks. The derived schema depends only on the selected file, the number of rows in view, and the values the user has chosen to treat as null, so it is keyed on those three and recomputed only when one of them changes. The schema panel's traces are cached the same way.
+Every edit re-parses all cells and re-runs both walks. The derived schema depends only on the file the script reads, the number of rows in view, and the values the user has chosen to treat as null, so it is keyed on those three and recomputed only when one of them changes. The schema panel's traces are cached the same way.
 
 %% ---------------------------------------------------------------------
 \section{Latency}

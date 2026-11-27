@@ -1,8 +1,8 @@
 // main.ts — app entry. Wires the notebook to the datasets: every keystroke
 // re-runs the whole cell chain (parse → statics → eval) and refreshes each
-// cell's live footer; a data-source swap does the same AND refreshes the drift
-// banner. The swap leaves the code untouched — only the upstream data moves —
-// which is the whole demo.
+// cell's live footer and the drift banner. Each pd.read_csv("…") reads its own
+// file; pointing the script at the next quarter's export means editing that
+// path, and the analysis cells below it stay untouched — which is the demo.
 
 import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import salesCsv from "./data/sales.csv?raw";
@@ -24,8 +24,8 @@ import { SchemaPanel, type ColumnPanel } from "./ui/schema-panel";
 // the core editor worker is needed.
 self.MonacoEnvironment = { getWorker: () => new editorWorker() };
 
-// Load every dataset once (schema + rows); the toggle chooses which one backs
-// every load() — the rows are what eval.ts runs the live pipelines over.
+// Load every dataset once (schema + rows) — the "files on disk" a
+// pd.read_csv("…") can name. The rows are what eval.ts runs the pipelines over.
 const DATA = new Map<string, Dataset>([
   ["sales.csv", loadCSV(salesCsv)],
   ["sales_q4.csv", loadCSV(salesQ4Csv)],
@@ -41,28 +41,41 @@ const FILES = [...DATA.keys()];
 // Two live-editable dimensions on top of the loaded CSVs, both keyed by file:
 // the schema panel's "treat as null" coercions, and the sample-size counter's
 // row truncation. Neither touches `DATA` (the pristine load) — both apply
-// fresh in `activeData`, which is why they compose for free with the existing
-// data-swap indirection.
+// fresh in `activeData`.
 const coercions = new Map<string, Map<string, Set<string>>>();
 let sampleSize: number | null = null; // rows visible for the ACTIVE file; null = full
 
-const select = document.getElementById("data-source") as HTMLSelectElement;
 // ?baseline=orders.csv&cells=<newline-separated> override the demo (used by
 // figures/fig1/capture.mjs); the default demo is unchanged without them.
 const params = new URLSearchParams(location.search);
+
+/** The file the schema panel, row counter, and drift banner follow: the first
+ *  pd.read_csv("…") in the notebook that names a known file. While a path is
+ *  mid-edit (no known file), it keeps the last one so the panel doesn't blank.
+ *  ponytail: a regex over cell text, so a read_csv inside a string literal
+ *  counts; walk the parsed programs if that ever matters. */
+let currentFile = "";
+function scriptFile(): string {
+  for (const cell of notebook.cells) {
+    for (const m of cell.model.getValue().matchAll(/read_csv\(\s*["']([^"'\n]*)["']/g)) {
+      if (DATA.has(m[1])) return m[1];
+    }
+  }
+  return currentFile;
+}
 
 /** The active dataset. Inference only depends on the file, the row count, and
  *  the coercions, so it's cached on those and a keystroke reuses it (it used
  *  to re-infer 4x per edit; see bench/latency.ts). */
 let coercionVersion = 0; // bumped on every coercion change
 let cached: { key: string; data: Dataset } | null = null;
-const dataKey = () => `${select.value}|${sampleSize}|${coercionVersion}`;
+const dataKey = () => `${currentFile}|${sampleSize}|${coercionVersion}`;
 function activeData(): Dataset {
   const key = dataKey();
   if (cached?.key === key) return cached.data;
-  const full = DATA.get(select.value)!;
+  const full = DATA.get(currentFile)!;
   const rows = sampleSize !== null ? full.rows.slice(0, sampleSize) : full.rows;
-  cached = { key, data: { schema: inferFrame(rows, coercions.get(select.value)), rows } };
+  cached = { key, data: { schema: inferFrame(rows, coercions.get(currentFile)), rows } };
   return cached.data;
 }
 
@@ -86,31 +99,35 @@ function removeCoercion(file: string, column: string, value: string): void {
   notebook.recompute();
 }
 
-// Drift is measured against a fixed baseline — the default dataset, pristine
-// (no coercions, no truncation). Every filename resolves to the baseline
-// schema on the "before" side, so the diff re-checks the SAME load() against
-// before/after data.
+// Drift is measured against a fixed baseline: the file the script read when
+// the page opened, pristine (no coercions, no truncation). On the "before"
+// side every filename resolves to the baseline schema, so the diff re-checks
+// the same cells as if cell 1 still read the baseline file.
 const BASELINE = params.get("baseline") ?? "orders.csv";
-select.value = BASELINE;
+currentFile = BASELINE;
 const baselineFrames = new Map(FILES.map((f) => [f, DATA.get(BASELINE)!.schema]));
 
-// Every filename resolves to the ACTIVE dataset — that indirection is the data
-// swap: the code keeps saying load("sales.csv"), the rows underneath move.
-// `activeData()` is called once and shared across files so a keystroke doesn't
-// re-run inference FILES.length times over.
-const notebook = new Notebook(
+// Each filename resolves to its own file; the followed file gets the row
+// truncation and coercions. An unknown name is simply absent, so its
+// read_csv synthesizes unknown and evaluates to nothing.
+const notebook: Notebook = new Notebook(
   document.getElementById("notebook")!,
   () => {
+    const file = scriptFile();
+    if (file !== currentFile) {
+      currentFile = file;
+      resetRowCounter();
+    }
     const active = activeData();
-    return new Map(FILES.map((f) => [f, active]));
+    return new Map(FILES.map((f) => [f, f === currentFile ? active : DATA.get(f)!]));
   },
 );
 
 // The on-load cells are the script of Section 3 of the writing sample: a load,
-// then revenue and units sold by region. Selecting orders_q4.csv shows the
-// drift banner; the other files are earlier demos.
+// then revenue and units sold by region. Editing cell 1 to read orders_q4.csv
+// shows the drift banner; the sales_* files are earlier demos.
 const CELLS = params.get("cells")?.split("\n") ?? [
-  `df = load("orders.csv")`,
+  `df = pd.read_csv("orders.csv")`,
   `revenue = df.groupby("region")["amount_usd"].sum()`,
   `units = df.groupby("region")["quantity"].sum()`,
 ];
@@ -124,10 +141,10 @@ function updateDrift() {
   let html = "";
   // A coercion or truncation applied to the baseline file itself also counts as
   // drift vs. the pristine baseline — the guard can't just be "different file".
-  const liveEdited = sampleSize !== null || (coercions.get(select.value)?.size ?? 0) > 0;
-  if (select.value !== BASELINE || liveEdited) {
+  const liveEdited = sampleSize !== null || (coercions.get(currentFile)?.size ?? 0) > 0;
+  if (currentFile !== BASELINE || liveEdited) {
     const active = activeData();
-    const frames = new Map(FILES.map((f) => [f, active.schema] as const));
+    const frames = new Map(FILES.map((f) => [f, (f === currentFile ? active : DATA.get(f)!).schema] as const));
     const envBefore = new Map<string, SchemaType>();
     const envAfter = new Map<string, SchemaType>();
     const flips: FlipView[] = [];
@@ -136,7 +153,7 @@ function updateDrift() {
         flips.push({ ...attributeFlip(cell.program, f), cell: i + 1, gained: f.gained });
       }
     });
-    html = renderDrift(diffSchema(DATA.get(BASELINE)!.schema, active.schema), flips, BASELINE);
+    html = renderDrift(diffSchema(DATA.get(BASELINE)!.schema, active.schema), flips, currentFile === BASELINE ? BASELINE : `${BASELINE}, now reading ${currentFile}`);
   }
   banner.innerHTML = html;
   banner.hidden = html === "";
@@ -145,8 +162,8 @@ function updateDrift() {
 // The schema panel: every column of the active dataset, its full cascade, and
 // (feature 1) the "treat as null" coercion action on any rejected culprit rung.
 const schemaPanel = new SchemaPanel(document.getElementById("schema-panel")!);
-schemaPanel.onCoerce = (column, value) => addCoercion(select.value, column, value);
-schemaPanel.onUncoerce = (column, value) => removeCoercion(select.value, column, value);
+schemaPanel.onCoerce = (column, value) => addCoercion(currentFile, column, value);
+schemaPanel.onUncoerce = (column, value) => removeCoercion(currentFile, column, value);
 
 // Per-column flip history for the sample-size beat: "was Int, became
 // Currency[USD] at row 25" — logged whenever the cascade's winner changes
@@ -171,18 +188,18 @@ function updateSchemaPanel() {
   if (panelKey === dataKey()) return;
   panelKey = dataKey();
   const { schema, rows } = activeData();
-  const overrides = coercions.get(select.value);
+  const overrides = coercions.get(currentFile);
   const atRow = sampleSize ?? rows.length;
   const columns: ColumnPanel[] = [...schema.columns.keys()].map((name) => {
     const forColumn = overrides?.get(name);
     const derivation = traceColumn(name, rows.map((r) => r[name]), forColumn);
     const winner = derivation.attempts.find((a) => a.verdict === "winner");
-    if (winner) recordFlip(select.value, name, winner.name, atRow);
+    if (winner) recordFlip(currentFile, name, winner.name, atRow);
     return {
       name,
       derivation,
       overrides: forColumn ?? new Set(),
-      flipLog: flipLogs.get(select.value)?.get(name) ?? [],
+      flipLog: flipLogs.get(currentFile)?.get(name) ?? [],
     };
   });
   schemaPanel.render(columns, rows);
@@ -207,7 +224,7 @@ const rowInc = document.getElementById("row-count-inc") as HTMLButtonElement;
 // disabled-at-the-ends state. Returns the clamped value so callers can snap
 // the field's own text back in line (typing doesn't self-clamp; stepping does).
 function applyRowCount(n: number): number {
-  const total = DATA.get(select.value)!.rows.length;
+  const total = DATA.get(currentFile)!.rows.length;
   const clamped = Number.isFinite(n) ? Math.min(total, Math.max(1, Math.trunc(n))) : total;
   sampleSize = clamped === total ? null : clamped;
   rowLabel.textContent = `${clamped} / ${total} rows`;
@@ -217,7 +234,7 @@ function applyRowCount(n: number): number {
 }
 
 function resetRowCounter(): void {
-  const total = DATA.get(select.value)!.rows.length;
+  const total = DATA.get(currentFile)!.rows.length;
   rowCounter.min = "1";
   rowCounter.max = String(total);
   rowCounter.value = String(applyRowCount(total));
@@ -242,10 +259,6 @@ rowInc.addEventListener("click", () => {
   notebook.recompute();
 });
 
-select.addEventListener("change", () => {
-  resetRowCounter();
-  notebook.recompute();
-});
 document.getElementById("add-cell")!.addEventListener("click", () => {
   const cell = notebook.addCell();
   notebook.recompute();

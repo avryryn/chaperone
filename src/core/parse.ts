@@ -137,10 +137,15 @@ export function parse(src: string): Program {
     prov: "empty-hole",
   });
 
-  // primary = "load" "(" STRING ")" | IDENT | STRING
+  // primary = "pd" "." "read_csv" "(" STRING ")" | IDENT | STRING
+  // ponytail: `pd` is matched by name, not bound as a module; `import pandas
+  // as pd` aliasing isn't modeled.
   function parsePrimary(): Expr {
     const t = peek();
-    if (t.type === "ident" && t.value === "load") return parseLoad();
+    if (
+      t.type === "ident" && t.value === "pd" &&
+      peek(1).type === "dot" && peek(2).type === "ident" && peek(2).value === "read_csv"
+    ) return parseLoad();
     if (t.type === "ident") {
       advance();
       return { kind: "var", id: id(), span: [t.start, t.end], name: t.value };
@@ -155,10 +160,11 @@ export function parse(src: string): Program {
   }
 
   function parseLoad(): Expr {
-    const start = advance().start; // "load"
+    const start = advance().start; // "pd"
+    advance(); // "."
+    let end = advance().end; // "read_csv"
     let file: string | null = null;
     let fileSpan: Span | null = null;
-    let end = start + 4;
     if (accept("lparen")) {
       if (at("string")) {
         const s = advance();
