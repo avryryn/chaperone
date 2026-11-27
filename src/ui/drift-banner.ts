@@ -36,7 +36,13 @@ function effect(flips: FlipView[]): { severity: "dead" | "warn"; verb: string } 
   if (marks.some((m) => m.kind === "free-column"))
     return { severity: "dead", verb: "dead — column gone" };
   if (marks.some((m) => m.kind === "expectation-mismatch"))
-    return { severity: "dead", verb: "now concatenate strings, not a number" };
+    return {
+      severity: "dead",
+      // Only .sum() concatenates strings; any other aggregation just fails.
+      verb: flips.every((f) => f.method === "sum")
+        ? "now concatenate strings, not a number"
+        : "now aggregate a non-numeric column",
+    };
   const nul = marks.find((m) => m.kind === "nullable-aggregation");
   if (nul && nul.kind === "nullable-aggregation")
     return { severity: "warn", verb: `now skip ${nul.nulls} null${nul.nulls === 1 ? "" : "s"}` };

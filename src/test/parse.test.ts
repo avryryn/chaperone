@@ -87,3 +87,20 @@ describe("tolerant parsing — incompleteness never throws", () => {
     expect(idx.arg.kind).toBe("hole");
   });
 });
+
+describe("tokens after a complete expression are recorded, not silently dropped", () => {
+  it("keeps the span of the skipped tokens", () => {
+    const src = `x = df["a"] + df["b"]`;
+    const stmt = parse(src).stmts[0];
+    expect(stmt.trailing).not.toBeNull();
+    expect(src.slice(...stmt.trailing!)).toBe(`+ df["b"]`);
+  });
+  it("covers characters the lexer skips, such as a lone +", () => {
+    const src = `x = df["a"] +`;
+    const stmt = parse(src).stmts[0];
+    expect(src.slice(...stmt.trailing!)).toBe("+");
+  });
+  it("is null when the line is fully parsed", () => {
+    expect(parse(`x = df["a"]`).stmts[0].trailing).toBeNull();
+  });
+});

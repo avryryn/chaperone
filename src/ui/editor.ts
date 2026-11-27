@@ -46,11 +46,14 @@ function markMessage(node: Expr, mark: Mark): string {
     }
     case "free-column":
       return `Unknown column "${mark.name}".`;
+    case "unbound-name":
+      return `"${mark.name}" is not defined.`;
     case "not-a-frame":
       return "Expected a DataFrame here.";
     case "nullable-aggregation": {
       const col = mark.column ?? "this column";
-      return `${col} has ${mark.nulls} null${mark.nulls === 1 ? "" : "s"} — .sum() skips them.`;
+      const op = node.kind === "call" ? `.${node.method}()` : "the aggregation";
+      return `${col} has ${mark.nulls} null${mark.nulls === 1 ? "" : "s"} — ${op} skips them.`;
     }
     case "high-cardinality-key":
       return `${mark.column} has ${mark.cardinality} distinct values in ${mark.rows} rows — grouping by it makes nearly one group per row.`;
@@ -69,6 +72,14 @@ export function computeMarkers(
   model: monaco.editor.ITextModel,
 ): monaco.editor.IMarkerData[] {
   const markers: monaco.editor.IMarkerData[] = [];
+  for (const stmt of program.stmts) {
+    if (!stmt.trailing) continue;
+    markers.push({
+      ...spanToRange(stmt.trailing, model),
+      message: "Not part of the expression before it; ignored.",
+      severity: monaco.MarkerSeverity.Error,
+    });
+  }
   for (const node of exprNodes(program)) {
     const bundle = info.get(node.id);
     if (!bundle) continue;
@@ -117,7 +128,7 @@ export function installProviders(
       // "expects numeric column" too would be the wrong message for the
       // condition. One fault, one message.
       const hardError = bundle.marks.some(
-        (m) => m.kind === "free-column" || m.kind === "not-a-frame",
+        (m) => m.kind === "free-column" || m.kind === "unbound-name" || m.kind === "not-a-frame",
       );
       const lines: string[] = [];
       if (bundle.synType.kind === "column") {

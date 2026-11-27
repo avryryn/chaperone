@@ -14,6 +14,7 @@
 //             called by recompute, renderResults, updateDrift, updateSchemaPanel)
 //             + check + eval + trace + drift
 //   keystroke one edit now (schema cached per data change): check + eval + drift
+//   swap      switch to the next quarter's file: infer + trace + check + eval + drift
 // Reported against Card et al.'s 0.1 s / 1 s bands (see notes/writing-sample-s3-facts.md).
 
 import { parseCSV, inferFrame, traceColumn, type Row } from "../src/core/infer";
@@ -23,25 +24,34 @@ import { evalProgram } from "../src/core/eval";
 import { diffSchema, diffMarks } from "../src/core/drift";
 import type { FrameType, SchemaType } from "../src/core/schema";
 
+// The script of Section 3 of the writing sample.
 const CELLS = [
-  `df = load("sales.csv")`,
+  `df = load("orders.csv")`,
   `revenue = df.groupby("region")["amount_usd"].sum()`,
-  `avg_ticket = df.groupby("region")["amount_usd"].mean()`,
-  `email_blob = df.groupby("region")["customer_email"].sum()`,
+  `units = df.groupby("region")["quantity"].sum()`,
 ];
-const REGIONS = ["NA", "EU", "APAC", "LATAM"];
+const REGIONS = ["AMER", "AMER", "EMEA", "APAC"];
+const CURRENCIES = ["USD", "USD", "EUR", "GBP"];
 
-// Same columns as data/sales.csv. blankRate > 0 makes the "quarterly file":
-// amount_usd gets blanks, which is what flips the nullable-aggregation warning.
-function synth(n: number, blankRate: number, seed = 1): string {
+// Same columns as data/orders.csv. q4 = true makes the next quarter's export,
+// with the changes of data/orders_q4.csv: amount_usd replaced by amount and
+// currency, and about 1% of quantities written as "N/A".
+function synth(n: number, q4: boolean, seed = 1): string {
   let s = seed;
   const rnd = () => ((s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-  const lines = ["order_id,customer_email,order_date,amount_usd,region,is_refunded"];
+  const lines = [
+    q4
+      ? "order_id,customer_email,order_date,region,quantity,amount,currency,is_refunded"
+      : "order_id,customer_email,order_date,region,quantity,amount_usd,is_refunded",
+  ];
   for (let i = 0; i < n; i++) {
     const day = String(1 + (i % 28)).padStart(2, "0");
-    const amt = rnd() < blankRate ? "" : (rnd() * 500).toFixed(2);
+    const qty = 1 + Math.floor(rnd() * 20);
+    const amt = (qty * (5 + rnd() * 95)).toFixed(2);
+    const q = q4 && i % 97 === 13 ? "N/A" : String(qty);
+    const money = q4 ? `${amt},${CURRENCIES[i % 4]}` : amt;
     lines.push(
-      `${1000 + i},user${i}@example.com,2026-01-${day},${amt},${REGIONS[i % 4]},${rnd() < 0.05}`,
+      `${10000 + i},user${i}@example.com,2026-01-${day},${REGIONS[i % 4]},${q},${money},${rnd() < 0.04}`,
     );
   }
   return lines.join("\n");
@@ -69,14 +79,18 @@ const ROWS = sizes.length ? sizes : [12, 1_000, 10_000, 100_000];
 console.log("phase       rows    median_ms    p95_ms  band(median)");
 for (const n of ROWS) {
   const runs = n >= 100_000 ? 5 : 20;
-  const baseText = synth(n, 0);
-  const quarterText = synth(n, 0.02, 2);
-  const rows: Row[] = parseCSV(quarterText);
+  // Timed on the base file, which the script is written against; drift and
+  // swap compare it with the next quarter's file.
+  const baseText = synth(n, false);
+  const quarterText = synth(n, true, 2);
+  const rows: Row[] = parseCSV(baseText);
   const schema = inferFrame(rows);
-  const baseSchema = inferFrame(parseCSV(baseText));
-  const data = new Map([["sales.csv", { schema, rows }]]);
-  const frames = new Map<string, FrameType>([["sales.csv", schema]]);
-  const before = new Map<string, FrameType>([["sales.csv", baseSchema]]);
+  const qRows: Row[] = parseCSV(quarterText);
+  const qSchema = inferFrame(qRows);
+  const data = new Map([["orders.csv", { schema, rows }]]);
+  const frames = new Map<string, FrameType>([["orders.csv", schema]]);
+  const qFrames = new Map<string, FrameType>([["orders.csv", qSchema]]);
+  const qData = new Map([["orders.csv", { schema: qSchema, rows: qRows }]]);
   const programs = CELLS.map(parse);
   const cols = [...schema.columns.keys()];
 
@@ -92,13 +106,25 @@ for (const n of ROWS) {
     for (const c of cols) traceColumn(c, rows.map((r) => r[c]));
   };
   const drift = () => {
-    diffSchema(baseSchema, schema);
+    diffSchema(schema, qSchema);
     const eb = new Map<string, SchemaType>(), ea = new Map<string, SchemaType>();
-    for (const p of programs) diffMarks(p, before, frames, eb, ea);
+    for (const p of programs) diffMarks(p, frames, qFrames, eb, ea);
+  };
+  // A swap to the next quarter's file, as main.ts does it: rows are already
+  // parsed, so re-infer, re-trace, then re-check, re-evaluate, and diff.
+  const swap = () => {
+    const sc = inferFrame(qRows);
+    for (const c of sc.columns.keys()) traceColumn(c, qRows.map((r) => r[c]));
+    const fr = new Map<string, FrameType>([["orders.csv", sc]]);
+    const env = new Map<string, SchemaType>();
+    for (const src of CELLS) buildInfoMap(parse(src), fr, env);
+    const venv = new Map();
+    for (const p of programs) evalProgram(p, qData, new Map(), venv);
+    drift();
   };
 
   const results: [string, { median: number; p95: number }][] = [
-    ["load", time(() => inferFrame(parseCSV(quarterText)), runs)],
+    ["load", time(() => inferFrame(parseCSV(baseText)), runs)],
     ["check", time(check, runs)],
     ["eval", time(evaluate, runs)],
     ["trace", time(trace, runs)],
@@ -110,6 +136,7 @@ for (const n of ROWS) {
     }, runs)],
     // Now: schema and schema panel are cached per data change.
     ["keystroke", time(() => { check(); evaluate(); drift(); }, runs)],
+    ["swap", time(swap, runs)],
   ];
   for (const [name, r] of results)
     console.log(`${name.padEnd(9)} ${String(n).padStart(7)} ${fmt(r)}  ${band(r.median)}`);

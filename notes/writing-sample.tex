@@ -5,16 +5,18 @@
 \pagestyle{plain}
 
 \usepackage{booktabs}
+\usepackage{array}
 \usepackage{graphicx}
+\usepackage{subcaption}
 \usepackage{xspace}
 
 \newcommand{\sysname}{Chaperone\xspace}
 \newcommand{\code}[1]{\texttt{#1}}
-\newcommand{\unk}{\ensuremath{?}}
+\newcommand{\unk}{\ensuremath{\mathord{?}}}
 
 \begin{document}
 
-\title{Chaperone: A Live Editor That Types Analysis Scripts from Their Data}
+\title{Chaperone: Typing Analysis Scripts as They Are Written}
 
 \author{Avery Reyna}
 \affiliation{%
@@ -23,7 +25,7 @@
   \country{USA}}
 
 \begin{abstract}
-Analysis scripts read files that other people produce and whose shape can change after a script is written. When a column that held only amounts starts to include blanks, a pandas script that sums it keeps running and returns totals that look complete. \sysname is a live editor for pandas-style scripts that derives a type for each column from the file a script loads and checks the script against those types on every edit. The derived types drive the editor's completions, its error and warning marks, and a result pane that evaluates the script even when it is incomplete or ill-typed. A trace for each column shows which detectors accepted or rejected it and the rows behind each verdict. When the user loads a different file, \sysname re-checks the unchanged script and reports which operations gained a warning or error and which column change caused each one. Checking takes about 0.1\,ms at every file size we measured, because the checker reads only the column types and never the rows. An edit, which also evaluates the script, takes about 5\,ms on a 10,000-row file. The main limit of the design is that re-deriving types on every load discards what earlier files showed.
+Analysis scripts read files that other people produce and whose shape can change after a script is written. When a column that held only amounts starts to include blanks, a pandas script that sums it keeps running and returns totals that look complete. \sysname is a live editor for pandas-style scripts. It derives a type for each column from the file a script loads and checks the script against those types on every edit, using a bidirectional checker with typed holes. The derived types drive the editor's completions, its error and warning marks, and a result pane that evaluates the script even when it is incomplete or has a type error that would not stop pandas. For each column, a trace shows which of a fixed sequence of type detectors accepted or rejected it and the rows behind each verdict. When the user loads a different file, \sysname re-checks the unchanged script and reports which operations gained a warning or error and the column each one concerns, with that column's change when the schema comparison records one. Because the checker reads only the column types and never the rows, checking takes at most 0.1\,ms at every file size we measured, and an edit, which also evaluates the script, takes about 3\,ms on a 10,000-row file.
 \end{abstract}
 
 \maketitle
@@ -32,29 +34,47 @@ Analysis scripts read files that other people produce and whose shape can change
 \section{Introduction}
 \label{sec:intro}
 
-Data analysis scripts are often written against files produced elsewhere, such as another team's pipeline. When an upstream change turns a numeric column into strings or introduces blank cells, nothing flags a script written against the earlier file. Depending on the operation, it fails on its next run or returns a result that looks plausible and is wrong. Neither outcome is visible while the script is being written or edited, because the script itself has not changed.
+Data analysis scripts can be written against files produced elsewhere, such as another team's pipeline. When an upstream change turns a numeric column into strings or introduces blank cells, nothing flags a script written against the earlier file. Depending on the operation, the script fails on its next run or returns a result that looks plausible and is wrong. Neither outcome shows up in the editor. The script itself has not changed, so nothing prompts a re-check. Changes of this kind are common. In Google's production ML pipelines, Breck et al.~\cite{breck} report that the most common data anomalies are new columns, unexpected string values, and missing columns.
 
-Python's data tools leave this gap open. Schema libraries such as pandera~\cite{pandera} validate a DataFrame against a schema at runtime, but the schema is written by hand or inferred once from a sample, and the programmer keeps it up to date. Static checkers know even less. With the pandas-stubs package~\cite{pandasstubs}, mypy types a DataFrame without any information about its columns. pandas' own dtypes describe machine representations, so an email address and a date string arrive with the same string dtype, and only after the file has been read.
+Existing Python tools each cover part of this. Schema libraries such as pandera~\cite{pandera} validate a DataFrame against a schema when the script runs. The schema is written by hand or inferred once from a sample, then kept up to date by the programmer. With the pandas-stubs package~\cite{pandasstubs}, mypy types a DataFrame without any information about its columns, so \code{df["amount\_usd"]} is a \code{Series[Any]} and its sum is \code{Any}, Python's version of the unknown type from gradual typing~\cite{siektaha}. The dtypes pandas assigns describe machine representations and exist only once the file is read. An email column and a date column both load as \code{object} in pandas~2. PDChecker~\cite{pdchecker} checks column types in pandas code statically, by abstract interpretation. None of these tools derives column-level types from the data while the script is being edited. Outside Python, F\# type providers~\cite{fsharpdata} do derive types from a sample file at design time, and the editor's completions and errors follow from them. \sysname adds what happens around such types in a live editor for incomplete scripts: completions ranked against the type a hole expects, evaluation around holes, a trace for each type that names the value behind each rejected alternative and offers a repair, and drift attribution when the file changes.
 
-Live programming environments give feedback about a program while it is being written~\cite{tanimoto}. Hazel~\cite{hazelnut,hazel} does so for a typed functional language by representing missing or ill-typed code with typed holes. A hole has the unknown type from gradual typing~\cite{siektaha}, which is consistent with every other type, so checking and evaluation continue around it. Lively Typed Tables~\cite{ltt} extends Hazel with tables and live typing. It records the runtime values of expressions whose static types are incomplete, synthesizes types from those values, and feeds them back to the static checker. In Hazel, then, types come from the program, either from its annotations or from evaluating it.
+\sysname derives types from the files a script loads, before the script runs. It is a browser-based editor for a small pandas-like language. When a script loads a CSV file, \sysname derives a type for each column from the file's values, so \code{amount\_usd} becomes a non-negative US-dollar currency and \code{region} becomes a categorical with three members. A bidirectional checker with typed holes then checks the script against those types on every edit. The editor evaluates the script around its holes, so completions, error marks, and result previews are available while the script is still incomplete.
 
-\sysname takes types from the data instead of the program. It is a browser-based editor for a small pandas-like language. When a script loads a CSV file, \sysname derives a type for each column from the file's values, so \code{amount\_usd} becomes a non-negative US-dollar currency and \code{region} becomes a categorical with three members. A checker modeled on Hazel's then checks the script against those types on every edit. This paper makes the following contributions.
+Live programming environments give feedback about a program while it is being written~\cite{tanimoto}. \sysname's checker follows the typed-hole discipline of Hazel~\cite{hazelnut,hazel}, a live environment for a typed functional language (Section~\ref{sec:background}). The closest work, Lively Typed Tables~\cite{ltt}, extends Hazel itself with tables and live typing. It records the runtime values of expressions whose static types are incomplete, synthesizes types from those values, and feeds them back to the checker. Lively Typed Tables imports a CSV file as a table literal and performs no schema induction, so every field starts as a string. It leaves deriving a type from a dataset, as type providers do, to future work. \sysname starts from that step. It derives column types from a file that stays outside the program and checks textual pandas-style scripts against them.
+
+A type derived from a file is evidence about that file. What it promises about the next file the script reads is the question this paper builds toward. \sysname does not answer it formally, but it makes the question concrete. When a new file arrives, drift attribution re-checks the unchanged script against the new file's types and reports which operations gained a warning or error and the column each one concerns, with that column's change when the schema comparison records one.
+
+We make the following contributions.
 \begin{itemize}
-  \item The design of a live editor whose completions, marks, result previews, and explanations are all computed from types derived from loaded data (Section~\ref{sec:example}).
-  \item A precise account of how \sysname derives column types and checks scripts against them, including where it departs from Hazel's statics (Section~\ref{sec:derive}).
-  \item Drift attribution, which re-checks an unchanged script against a newly loaded file and reports each operation whose status changed, along with the column change that caused it (Sections~\ref{sec:ex-swap} and~\ref{sec:recompute}).
-  \item Latency measurements showing that the cost of checking does not depend on file size (Section~\ref{sec:latency}).
+  \item A bidirectional checker with typed holes for pandas-style scripts, whose context is a schema derived from the loaded file by a fixed sequence of detectors that each record why they accepted or rejected a column (Section~\ref{sec:derive}).
+  \item The design of a live editor in which completions are ranked against the type a hole expects, the script is evaluated around its holes, and each derived type comes with a trace that names the value behind every rejected alternative and offers a repair (Section~\ref{sec:example}).
+  \item \emph{Drift attribution}, which re-checks an unchanged script against a newly loaded file and reports each operation that gained a warning or error, along with the column its new mark concerns and that column's change (Sections~\ref{sec:ex-swap} and~\ref{sec:drift}).
+  \item Because the checker reads only column types, checking cost does not depend on file size. We measure this and the cost of an edit, which does grow with the file (Section~\ref{sec:latency}).
 \end{itemize}
+
+%% ---------------------------------------------------------------------
+\section{Background}
+\label{sec:background}
+
+\sysname's checker uses three ideas from work on gradual typing and typed holes. This section summarizes them. Section~\ref{sec:check} lists where \sysname departs from them.
+
+\paragraph{The unknown type.} Gradual typing~\cite{siektaha} adds an unknown type $\unk$ for code that has no static type. A gradual checker compares types by consistency instead of equality, and $\unk$ is consistent with every type. Code of unknown type therefore passes the checker. The code around it is still checked.
+
+\paragraph{Typed holes.} In Hazelnut~\cite{hazelnut}, a missing piece of a program is an empty \emph{hole}, which has the unknown type, and a term whose type is inconsistent with its context is wrapped in a non-empty hole. Hazelnut proves that its edit actions preserve well-typedness, so every edit state, including incomplete ones, is well typed. Hazel~\cite{hazel} extends this to evaluation. A program with holes still runs, and a hole evaluates to an indeterminate result that records the environment it was reached in and that later operations carry along. The marked lambda calculus~\cite{zhao} handles type errors in a similar way. A term that fails to check is wrapped in a mark. Checking continues past it, so one error does not hide the others.
+
+\paragraph{Bidirectional checking.} Hazelnut and the marked lambda calculus are bidirectionally typed. In synthesis, a type is read off an expression, as when a variable synthesizes the type it was bound to. In analysis, an expression is checked against a type its context expects, as when an argument is checked against a function's parameter type. Holes rely on analysis. An empty hole synthesizes only $\unk$, but its context still says what type should fill it, and an editor can show that type at the cursor. In the marked lambda calculus, a mismatch mark is added where the type an expression synthesizes is inconsistent with the type its context expects.
 
 %% ---------------------------------------------------------------------
 \section{Chaperone by Example}
 \label{sec:example}
 
-This section follows a user through a short session with a file of orders, computing revenue and average order value by region. The scripts are written in the small pandas-like language that Section~\ref{sec:derive} defines.
+This section follows an analyst through a short session, summarized in Figure~\ref{fig:overview}. The analyst works from an orders export that another team's pipeline produces and needs revenue and units sold by region. The scripts are written in the small pandas-like language that Section~\ref{sec:derive} defines and are split into notebook cells.\footnote{Statements here about what pandas returns assume pandas~2 and \code{read\_csv(..., keep\_default\_na=False, na\_values=[""])}, which reads only empty cells as missing, as \sysname's loader does. With its defaults, pandas also reads strings such as \code{N/A} as missing (Section~\ref{sec:ex-swap}).}
+
+\input{../figures/fig1/fig1.tex}
 
 \subsection{Loading a File}
 
-The user's first line is \code{df = load("sales.csv")}. The file has twelve orders and six columns. As soon as the line parses, the schema panel (Figure~\ref{fig:schema-panel}) shows a type for each column.
+The user's first line is \code{df = load("orders.csv")}. The file has 2,000 orders and seven columns. The schema panel shows a type for each column of the selected file. The panel uses display names for the element types of Section~\ref{sec:infer}, such as \code{Key[int]} for \code{key}(\code{int}).
 \begin{center}
 \small
 \begin{tabular}{ll}
@@ -64,74 +84,48 @@ Column & Derived type \\
 \code{order\_id} & \code{Key[int]} \\
 \code{customer\_email} & \code{Email} \\
 \code{order\_date} & \code{Date} \\
+\code{region} & \code{Categorical\{AMER, APAC, EMEA\}} \\
+\code{quantity} & \code{int} \\
 \code{amount\_usd} & \code{Currency[USD] ($\geq$0)} \\
-\code{region} & \code{Categorical\{APAC, EU, NA\}} \\
 \code{is\_refunded} & \code{Bool} \\
 \bottomrule
 \end{tabular}
 \end{center}
-These types say more than pandas does. \code{order\_id} is a key because every value is a distinct integer and none is blank. \code{amount\_usd} is a currency because its name reads as dollars and its values are decimal amounts, none of them negative. The user wrote none of this down.
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.5\linewidth]{../figures/schema-panel.png}
-  \caption{The schema panel for \code{sales.csv}. Each column lists its derived type and can be expanded to show how that type was derived (Section~\ref{sec:ex-trace}).}
-  \label{fig:schema-panel}
-\end{figure}
+pandas~2 would load the email, date, and region columns all as \code{object}. \code{order\_id} is a key because every value is a distinct integer and none is blank. \code{amount\_usd} is a currency because its name contains \code{amount} and \code{usd} and its values are decimal amounts, none of them negative. \code{quantity} holds whole numbers from 1 to 20, so it is an \code{int}.
 
 \subsection{Writing the Script}
 
-The user then types \code{revenue = df.groupby(}. The argument position is a hole, and the completion list ranks columns by how well they would work as a grouping key. \code{region} comes first, and the inspector labels it a good key with the evidence ``3 of 12 distinct.'' \code{is\_refunded} comes next. The columns in which every value is distinct, such as \code{order\_id} and \code{order\_date}, come last with a high-cardinality warning, because grouping by them would produce one group per row.
+The user then types \code{revenue = df.groupby(}. The argument position is a hole, and the completion list ranks columns by how well they would work as a grouping key. The inspector, a pop-up at the hole, shows the same ranking, with notes on the good keys and on the columns with too many distinct values. \code{region} comes first, labeled a good key with the evidence ``3 of 2000 distinct,'' and \code{order\_date} comes next as a date with 84 distinct values. Columns in which nearly every value is distinct, such as \code{order\_id}, \code{customer\_email}, and \code{amount\_usd}, come last with a high-cardinality warning. Grouping by them would produce about one group per row.
 
-With \code{df.groupby("region")[\,]\,.sum()} typed, the column pick inside the brackets is a hole. Its expected type is a numeric column, which the checker obtains from \code{.sum()} and passes inward to the pick. The completion list therefore puts the numeric columns first. The result pane does not wait for the hole to be filled. It already shows one empty row per region, because evaluation reaches the hole with the grouped data in scope. Hovering over a candidate column in the inspector fills the hole provisionally and previews the totals. The user picks \code{amount\_usd} and the pane shows revenue for APAC, EU, and NA. In a third cell the user writes \code{avg\_ticket = df.groupby("region")["amount\_usd"].mean()} for the average order value.
+With \code{df.groupby("region")[\,]\,.sum()} typed, the column pick inside the brackets is a hole (Figure~\ref{fig:overview-hole}). Its expected type is a numeric column, which the checker obtains from \code{.sum()} and passes inward to the pick. The inspector therefore ranks \code{amount\_usd} first and \code{quantity} second, lists the identifier \code{order\_id} after them, and marks the email, date, and region columns as not summable. The result pane does not wait for the hole to be filled. Evaluation reaches the hole with the grouped data in scope, so the pane already shows one empty row per region. Hovering over \code{amount\_usd} in the inspector fills the hole provisionally and previews the totals (Figure~\ref{fig:overview-preview}). The user picks \code{amount\_usd} and the pane shows revenue for each region.
 
-\subsection{An Error pandas Would Not Report}
+Had the user picked \code{customer\_email} instead, the string \code{"customer\_email"} would be marked as an error. The message says that a numeric column was expected and an \code{Email} column was found, and it suggests \code{amount\_usd}, the most amount-like numeric column in the file. The result pane still evaluates the script as written. pandas sums strings by concatenating them, so each region's ``total'' would be one long string of email addresses.
 
-Had the user picked \code{customer\_email} instead, the string \code{"customer\_email"} would be marked as an error. The message says that a numeric column was expected and an \code{Email} column was found, and it suggests \code{amount\_usd}, the most amount-like numeric column in the file. The result pane still evaluates the script as written (Figure~\ref{fig:email-blob}). pandas sums strings by concatenating them, so each region's ``total'' is one long string of email addresses.
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.7\linewidth]{../figures/email-blob-error.png}
-  \caption{Summing an \code{Email} column. The mark explains the type error, and the result pane shows the concatenated strings that pandas would return.}
-  \label{fig:email-blob}
-\end{figure}
+In a third cell the user writes \code{units = df.groupby("region")["quantity"].sum()} for units sold.
 
 \subsection{Loading the Next Quarter}
 \label{sec:ex-swap}
 
-A quarter later, the user receives \code{sales\_q4.csv}. It has the same columns, but three orders have no amount and there are no APAC orders. The user selects the new file and changes no code.
+A quarter later, the user receives \code{orders\_q4.csv}. The pipeline that produces it has changed in the three ways Breck et al.~\cite{breck} report as most common. The column \code{amount\_usd} is missing. Two columns are new, \code{amount} and \code{currency}, because the export now records each order in its own currency. And 21 of the 2,000 orders have \code{N/A} where a quantity should be. The user selects the new file and changes no code.
 
-\sysname re-derives the schema. \code{amount\_usd} is now \code{Currency[USD] ($\geq$0)?}, where the trailing \code{?} marks the column as nullable, and \code{region} is \code{Categorical\{EU, NA\}}. The \code{.sum()} on the revenue line and the \code{.mean()} on the average line now carry warnings, since pandas will skip the blank amounts and return results that look complete. A banner above the notebook names the cause (Figure~\ref{fig:drift}).
+\sysname re-derives the schema. Because of the \code{N/A} cells, no detector accepts \code{quantity}, and it becomes a \code{string}. Both aggregation lines now carry errors, and a banner above the notebook names the cause of each (Figure~\ref{fig:overview-drift}). On the revenue line, \code{"amount\_usd"} is marked as an unknown column, and the cell no longer evaluates. pandas would raise a \code{KeyError} on the same line when the script next runs. On the units line, \code{"quantity"} is marked because a string column is not numeric. This is the error pandas would not report. It would run the line and, summing strings, return for each region a concatenation of digits and \code{N/A}, which the result pane shows. With its default settings, pandas instead reads \code{N/A} as missing, and the sum silently leaves out 21 orders, the failure the introduction began with. \sysname's loader treats only empty cells as blank so that an unexpected value such as \code{N/A} shows up as a change of type instead of becoming a null without notice. Under either reading the line is flagged, as an error now and, after the repair in Section~\ref{sec:ex-trace}, as a warning. The two new columns affect no operation in the script, and the banner lists them as context.
 
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.85\linewidth]{../figures/drift-banner.png}
-  \caption{The drift banner after switching from \code{sales.csv} to \code{sales\_q4.csv}. The first line pairs a column change with the operations it affected. The second lists a column change that affects no operation in the script.}
-  \label{fig:drift}
-\end{figure}
-The banner comes from checking the same script twice, once against the old schema and once against the new one, and listing the operations that gained a mark. The script is not in error. Its EU and NA totals cover only the orders that have amounts, and pandas gives no sign that any are missing.
+The banner comes from checking the same script twice, once against the old schema and once against the new one, and listing the operations that gained a mark. Each operation is paired with the column its new mark concerns and that column's change, so the user sees that the revenue line broke because \code{amount\_usd} is gone and the units line because \code{quantity} went from \code{int} to \code{string}.
 
 \subsection{Explaining a Type}
 \label{sec:ex-trace}
 
-Expanding \code{amount\_usd} in the schema panel shows how its type was derived (Figure~\ref{fig:trace}). \sysname tries a fixed sequence of detectors and records each verdict. For the new file, the key detector is rejected because the column has three blank cells, and the currency detector accepts with the evidence that the name reads as dollars and every value is a non-negative decimal. Later detectors are marked as not reached.
+The user turns on \emph{Show reasoning} in the schema panel to see why \code{quantity} changed. Figure~\ref{fig:overview-trace} shows its trace. \sysname tries a fixed sequence of detectors and records each verdict. The key, integer, and float detectors each reject the column and name the same value, as in ``\code{"N/A" isn't a whole number}.'' The currency detector rejects it because its name contains no currency word, and the categorical detector because its 21 distinct values exceed the limit of twelve. The email, date, and boolean detectors, elided in the figure, reject on an ordinary quantity such as \code{5}. No detector accepts, so the column falls through to \code{string}.
 
-The trace also lets the user repair a type. In \code{sales\_messy.csv}, a \code{score} column holds ratings such as \code{4.5}, except for one cell that reads \code{N/A}. Every detector rejects the column, and it falls through to \code{string}. The float detector's line in the trace names the culprit, \code{"N/A" isn't numeric}, and offers to treat that value as null. Accepting re-runs the detectors with \code{N/A} counted as blank, and the column becomes a nullable float.
-
-\begin{figure}[t]
-  \centering
-  \includegraphics[width=0.45\linewidth]{../figures/trace-amount-usd.png}
-  \caption{The derivation trace for \code{amount\_usd} in \code{sales\_q4.csv}. Key is rejected because of the blank cells, Currency accepts, and the remaining detectors are not reached.}
-  \label{fig:trace}
-\end{figure}
+The trace also lets the user repair a type. Each line that names \code{N/A} offers to treat that value as null. Accepting re-runs the detectors with \code{N/A} counted as blank, and \code{quantity} becomes a nullable \code{int} with 21 blanks. The error on the units line becomes a warning, because summing a column with blanks skips them, and the banner now reports that the sum skips 21 nulls. The error on the revenue line remains until the user rewrites it against the new columns.
 
 %% ---------------------------------------------------------------------
-\section{How Chaperone Derives Types}
+\section{Deriving and Checking Types}
 \label{sec:derive}
 
-The marks, completions, and result pane in Section~\ref{sec:example} each come from one of two walks over the parsed script. A type walk computes what each expression is expected to be and what it is. A value walk computes what the script produces on the loaded rows. Both read the same parsed program and the same derived schema.
+The marks, completions, and result pane in Section~\ref{sec:example} each come from one of two walks over the parsed script. We call these the \emph{type walk} and the \emph{value walk}. The type walk computes what each expression is expected to be and what it is. The value walk computes what the script produces on the loaded rows. Both read the same parsed program and the same derived schema.
 
-The type walk is a bidirectional checker modeled on Hazel's~\cite{hazelnut}. Bidirectional typing runs in two directions. In synthesis, a type is read off the expression itself, as when the variable \code{df} synthesizes the frame type it was bound to. In analysis, an expression is checked against a type its context expects, as when \code{.sum()} expects its receiver to be a numeric column. Holes rely on analysis. An empty hole synthesizes nothing, but its context still says what should fill it, and that expected type is what the completion lists in Section~\ref{sec:example} are ranked against. Where no type is known, the checker uses the unknown type $\unk$ from gradual typing~\cite{siektaha}. Because $\unk$ is consistent with every type, a hole, an unloaded file, or a method without a typing rule does not stop the checker from reaching the code around it.
+The type walk is a bidirectional checker with typed holes (Section~\ref{sec:background}). It encodes both modes in one expected-type field, where an expected type is the type a context passes down to a subexpression. An expression in synthesis position is visited with $\unk$ as its expected type. This is safe here because no rule treats checking against $\unk$ differently from synthesis. The variable \code{df} synthesizes the frame type it was bound to, and \code{.sum()} checks its receiver against a numeric column. The completion lists in Section~\ref{sec:example} are ranked against the expected type at the hole. The checker records a mark and continues, so no error stops it. Because $\unk$ is consistent with every type, a hole, an unloaded file, or a method without a typing rule also adds no marks to the code around it.
 
 \subsection{The Language}
 
@@ -139,22 +133,27 @@ A script is a sequence of statements, each of the form $x = e$ or a bare express
 \[
 e ::= \code{load("}f\code{")} \mid x \mid \code{"}s\code{"} \mid e\code{[}e\code{]} \mid e\code{.}m\code{(}e,\ldots\code{)} \mid \square .
 \]
-Here $\square$ is an empty hole. \code{load} reads a file, $x$ refers to an earlier binding, a string literal names a column, $e\code{[}e\code{]}$ picks a column from a frame, and $e\code{.}m\code{(}\ldots\code{)}$ calls a method. The revenue line from Section~\ref{sec:example}, \code{revenue = df.groupby("region")["amount\_usd"].sum()}, binds \code{revenue} to a call of \code{sum} on a column picked from a call of \code{groupby} on \code{df}. Column names are plain strings, as in pandas, so the literal \code{"amount\_usd"} can stand for a name or for the column it names, and the checker decides which from the expected type (Section~\ref{sec:check}). The parser never fails. It skips characters it does not recognize, ends an unterminated string at the line break, and parses an empty right-hand side or argument as a hole. Methods with typing rules are \code{groupby}, \code{sum}, and \code{mean}. For any other method the checker still walks the receiver and arguments, so their holes receive feedback, and the call itself gets the unknown type. Scripts can be split into notebook cells, and bindings from earlier cells are visible in later ones.
+Here $\square$ is an empty hole. \code{load} reads a file, $x$ refers to an earlier binding, a string literal names a column, $e\code{[}e\code{]}$ picks a column from a frame, and $e\code{.}m\code{(}\ldots\code{)}$ calls a method. The revenue line from Section~\ref{sec:example}, \code{revenue = df.groupby("region")["amount\_usd"].sum()}, binds \code{revenue} to a call of \code{sum} on a column picked from a call of \code{groupby} on \code{df}. Column names are plain strings, as in pandas, so the literal \code{"amount\_usd"} can stand for a name or for the column it names, and the checker decides which from the expected type (Section~\ref{sec:check}).
+
+The parser never fails. It skips characters it does not recognize, ends an unterminated string at the line break, parses an empty or unparseable right-hand side or argument as a hole, and marks as an error any text left on a line after a complete expression. It also accepts single-quoted strings, reads \code{e.m} without parentheses as a call with no arguments, and parses a number literal, which the language does not have, as a hole and marks the number as skipped text. Methods with typing rules are \code{groupby}, \code{sum}, and \code{mean}. For any other method the checker still walks the receiver, so holes inside it receive feedback. Its arguments are visited with no expectation, and the call gets the unknown type. Scripts can be split into notebook cells, and bindings from earlier cells are visible in later ones.
 
 \subsection{Deriving Column Types}
 \label{sec:infer}
 
-Figure~\ref{fig:grammar} gives the types. An element type describes the values in a column. Most element types are refinements of a base type, meaning they narrow it to the values that satisfy some predicate. \code{email} is a string that matches an email pattern, \code{key} marks integers that are distinct and never blank across the column, and \code{currency} is a number with a known denomination and sign. In a language with declared refinement types, the programmer states the predicate and the checker proves that it holds. In \sysname, the predicate is tested against every value in the file, so a derived type holds for the file in view and promises nothing about the next one (Section~\ref{sec:limits}). A column type pairs an element type with facts observed in the file, namely whether the column has blanks, how many, how many distinct values it has, and how many rows. A frame type maps column names to column types and serves as the typing context. Expected types add two forms that only appear as expectations, a column name drawn from a frame and ``some numeric column.'' Neither is the type of any one column. They let a context say that it needs one of the frame's column names, as \code{groupby} does, or any numeric column, as \code{.sum()} does, without choosing which.
+Figure~\ref{fig:grammar} gives the types. An element type describes the values in a column. Some element types refine a base type value by value: an \code{email} is a string that matches an email pattern, and a currency's sign is a predicate on each number. Others record a property of the whole column, as a \code{key}'s values are distinct and never blank and a \code{categorical}'s values come from a small set, or of its name, as with a currency's denomination. In a language with declared refinement types~\cite{liquid}, the programmer states the predicate and the checker proves that it holds. In \sysname, each property is tested against the file in view, so a derived type holds for the file in view and promises nothing about the next one (Section~\ref{sec:limits}). A column type pairs an element type with facts observed in the file, namely whether the column has blanks, how many, how many distinct values it has, and how many rows. A frame type maps column names to column types. The frame in scope is the receiver's frame inside a column pick or a grouping key, and empty at the top of a statement (Figure~\ref{fig:rules}).
+
+Expected types add two forms. One is a column name drawn from a frame, \code{name}$(\Phi)$. The other is ``some numeric column,'' \code{numeric}. Neither is the type of any one column. They let a context say that it needs one of the frame's column names, as \code{groupby} does, or any numeric column, as \code{.sum()} does, without choosing which. \code{numeric} appears only as an expectation, while a string literal can also synthesize \code{name}$(\Phi)$ (Table~\ref{tab:rules}).
 
 \begin{figure}[t]
 \small
 \begin{align*}
-\tau_e &::= \code{int} \mid \code{float} \mid \code{bool} \mid \code{string} \mid \code{date} \mid \code{email} \mid \code{currency}(\mathit{iso}, \mathit{nonNeg}) \mid \code{categorical}(D) \mid \code{key}(\tau_e) \mid \unk \\
-c &::= \langle \tau_e,\ \mathit{nullable},\ \mathit{nulls},\ \mathit{cardinality},\ \mathit{rows} \rangle \\
-\Gamma &::= \{ n_1 : c_1, \ldots, n_k : c_k \} \\
-\epsilon &::= \Gamma \mid c \mid \code{name}(\Gamma) \mid \code{numeric} \mid \unk
+\tau &::= \code{int} \mid \code{float} \mid \code{bool} \mid \code{string} \mid \code{date} \mid \code{email} \mid \code{currency}(\mathit{iso}, \mathit{nonNeg}) \mid \code{categorical}(D) \mid \code{key}(\code{int}) \mid \unk \\
+c &::= \langle \tau,\ \mathit{nullable},\ \mathit{nulls},\ \mathit{cardinality},\ \mathit{rows} \rangle \\
+\Phi &::= \{ n_1 : c_1, \ldots, n_k : c_k \} \\
+\epsilon &::= \Phi \mid c \mid \code{name}(\Phi) \mid \code{numeric} \mid \unk \\
+\sigma &::= \Phi \mid c \mid \code{name}(\Phi) \mid \unk
 \end{align*}
-\caption{Element types $\tau_e$, column types $c$, frame types $\Gamma$, and expected types $\epsilon$. The numeric element types are \code{int}, \code{float}, \code{bool} (which sums as a count), \code{currency}, and \code{key} of a numeric type. The unknown type $\unk$ carries one of three provenances, as in Hazel: no expectation, an internal fallback, or an empty hole.}
+\caption{Element types $\tau$, column types $c$, frame types $\Phi$, expected types $\epsilon$, and synthesized types $\sigma$. Here $\mathit{iso}$ is a currency code, $\mathit{nonNeg}$ records whether every value is non-negative, $D$ is a categorical's set of members, and the $n_i$ are column names. The numeric element types are \code{int}, \code{float}, \code{bool} (which sums as a count), \code{currency}, and \code{key}(\code{int}). \code{numeric} is only ever expected, never synthesized.}
 \label{fig:grammar}
 \end{figure}
 
@@ -166,22 +165,22 @@ c &::= \langle \tau_e,\ \mathit{nullable},\ \mathit{nulls},\ \mathit{cardinality
   \item \emph{Int} and \emph{Float} accept if every value is a whole number or any number, respectively.
   \item \emph{Categorical} accepts if there are at most twelve distinct values and at least one value repeats.
 \end{enumerate}
-The order puts each refinement before the type it refines, so keys come before integers, currency before floats, and emails and dates before strings. Where two detectors overlap without one refining the other, as with integers and categoricals, position decides. Currency is the only detector that reads the column name, since nothing about the value \code{19.99} says dollars. It still requires decimal values, so a count named \code{total\_items} remains an integer.
+The order puts each refinement before the type it refines, so keys come before integers, currency before floats, and emails and dates before strings. Where two detectors overlap without one refining the other, as with integers and categoricals, position decides. Currency is the only detector that reads the column name. Nothing about the value \code{19.99} says dollars. It still requires decimal values, so a count named \code{total\_items} is not read as currency.
 
-A cell is blank if it is empty or if the user has asked for its exact text to be treated as null (Section~\ref{sec:ex-trace}). Detectors see the non-blank values and the number of blanks. A column with no non-blank values gets the unknown type, because with no evidence there is nothing to refine, and the unknown type is consistent with every expectation. Inference reads every row of the file.
+A cell is blank if it is empty or if the user has asked for its exact text to be treated as null (Section~\ref{sec:ex-trace}). Detectors see the non-blank values and the number of blanks. A column with no non-blank values gets the unknown type because there is no evidence to refine and $\unk$ is consistent with every expectation. Inference reads every row in view; there is no sampling.
 
-The derivation trace runs the same detector list in the same order but keeps each verdict. A rejected detector records its reason and, when one value is to blame, the position of that value, which is what makes the ``treat as null'' repair possible. Because inference and the trace share one list of detectors, a change to a detector changes the type a column receives and the explanation the panel gives for it together.
+The derivation trace runs the same detector list in the same order but keeps each verdict. A rejected detector records its reason and, when one value is to blame, the position of that value, which is what makes the ``treat as null'' repair possible.
 
 \subsection{Checking a Script}
 \label{sec:check}
 
-The type walk visits each expression with an expected type passed down from its parent and a frame type describing the data in scope, and it records six things per expression: the frame in scope, the expected type, the synthesized type, the type after $\mathit{meet}$, any marks, and a ranked list of column names for completion. Statements are visited in order, and each assignment extends the environment for later statements.
+The type walk visits each expression with an expected type passed down from its parent and a frame type describing the data in scope. We write one step of the walk as the judgment $\Gamma; \Phi \vdash e \Leftarrow \epsilon \Rightarrow \sigma$. Under the variable environment $\Gamma$ and the frame type $\Phi$ in scope, the expression $e$, visited with expected type $\epsilon$, synthesizes the type $\sigma$. For each expression it records the frame in scope, the expected type, the synthesized type, the type after the consistency check described next, any marks, and a ranked list of column names for completion. Statements are visited in order, and each assignment extends the environment for later statements.
 
-A mismatch mark is added in one place. After synthesizing a type $\sigma$ for an expression with expected type $\epsilon$, the checker computes $\mathit{meet}(\epsilon, \sigma)$ and adds a mismatch mark if it is undefined. Table~\ref{tab:meet} lists the cases. The operation follows Hazel in that the unknown type is consistent with everything. It differs in that it returns one of its arguments as a witness instead of computing a greatest lower bound. Refinements are not intersected, and two column types meet only if their element kinds agree.
+A mismatch mark is added in one place. After synthesizing a type $\sigma$ for an expression with expected type $\epsilon$, the checker computes $\mathit{meet}(\epsilon, \sigma)$ and adds a mismatch mark if it is undefined. Table~\ref{tab:meet} lists the cases. We call this operation $\mathit{meet}$ after the function in Hazel's implementation that plays the same role. In the precision order, where every type lies below $\unk$ ($\tau \sqsubseteq \unk$), Hazel's meet is defined exactly when its arguments are consistent and returns their greatest lower bound. \sysname's keeps that test but returns one of its arguments, so it is not commutative on columns, and for columns, frames, and names it compares only outer constructors. It is also not the meet Lively Typed Tables computes over observed values, which is a greatest lower bound. Refinements are not intersected, and two column types meet only if their element kinds agree. The kind of an element type is its outer constructor, ignoring parameters such as a currency's denomination. The checker always calls $\mathit{meet}(\epsilon, \sigma)$, and $\sigma$ is never \code{numeric}. No current rule expects a concrete column or frame, so the column and frame rows of Table~\ref{tab:meet} are not used. As written, they would treat \code{key}(\code{int}) and \code{int} as different kinds, and a rule that relies on them would need to account for refinements.
 
 \begin{table}[t]
 \small
-\caption{The cases of $\mathit{meet}(a, b)$. An undefined result produces an error mark.}
+\caption{The cases of $\mathit{meet}(a, b)$. An undefined result produces a mismatch mark.}
 \label{tab:meet}
 \begin{tabular}{lll}
 \toprule
@@ -191,115 +190,140 @@ $\unk$ & any $b$ & $b$ \\
 any $a$ & $\unk$ & $a$ \\
 \code{numeric} & column $c$ & $c$ if $c$'s element type is numeric or $\unk$, else undefined \\
 column $c_1$ & column $c_2$ & $c_1$ if the element kinds are equal or either is $\unk$, else undefined \\
-\code{name}$(\Gamma_1)$ & \code{name}$(\Gamma_2)$ & $a$ \\
+\code{name}$(\Phi_1)$ & \code{name}$(\Phi_2)$ & $a$ \\
 frame & frame & $a$ \\
-otherwise & & $a$ if $a$ and $b$ are the same form, else undefined \\
+otherwise & & undefined \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:rules} gives the rule for each construct. Aggregation is where the expected type does the most visible work. \code{.sum()} and \code{.mean()} check their receiver against \code{numeric}. When the receiver is an index expression, that expectation passes through to the column pick inside the brackets, so a string there is resolved to its column and checked as a number. This is how the hole in \code{df.groupby("region")[\,]\,.sum()} comes to expect a numeric column, and why the error for \code{customer\_email} lands on the string itself.
+Table~\ref{tab:rules} gives the rule for each construct. The expected type matters most for aggregation. \code{.sum()} and \code{.mean()} check their receiver against \code{numeric}. When the receiver is an index expression, that expectation passes through to the column pick inside the brackets, so a string there is resolved to its column and checked as a number. This is how the hole in \code{df.groupby("region")[\,]\,.sum()} comes to expect a numeric column, and why the error for \code{customer\_email} lands on the string itself.
 
 \begin{table}[t]
 \small
-\caption{Rules per construct. ``Expects'' is the expected type passed to subexpressions.}
+\caption{Rules per construct, as cases of $\Gamma; \Phi \vdash e \Leftarrow \epsilon \Rightarrow \sigma$. The middle column gives $\sigma$, and ``Expects'' is the expected type passed to subexpressions. An expression is \emph{known} if its synthesized type is not $\unk$, and $\Phi_e$ is the frame $e$ synthesizes (empty if $e$ is not a frame).}
 \label{tab:rules}
-\begin{tabular}{p{0.2\linewidth}p{0.36\linewidth}p{0.36\linewidth}}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.2\linewidth}>{\raggedright\arraybackslash}p{0.36\linewidth}>{\raggedright\arraybackslash}p{0.36\linewidth}}
 \toprule
-Construct & Synthesizes & Expects and marks \\
+Construct $e$ & Synthesizes ($\Rightarrow \sigma$) & Expects ($\Leftarrow$) and marks \\
 \midrule
-\code{load("}$f$\code{")} & the frame type of $f$, or $\unk$ if $f$ is not loaded & \\
+\code{load("}$f$\code{")} & the frame type of the file selected in the editor, or $\unk$ if $f$ is not a known file name & every known name resolves to the selected file, which is how a new file replaces the old one without editing the script \\
 $x$ & the type bound to $x$, or $\unk$ & unbound-name error if $x$ is unbound \\
-\code{"}$s$\code{"} & under a column or \code{numeric} expectation, the column $\Gamma(s)$; otherwise \code{name}$(\Gamma)$ & unknown-column error if $s \notin \Gamma$ \\
-$\square$ & $\unk$ (no synthesis) & the parent's expectation is shown in the inspector \\
-$e\code{[}a\code{]}$ & the selected column & $e$ is synthesized; $a$ expects the parent's expectation if it is a column or \code{numeric}, otherwise \code{name}$(\Gamma)$; not-a-frame error if $e$ is known and not a frame \\
-$e\code{.groupby(}k\code{)}$ & the frame of $e$ & $k$ expects \code{name}$(\Gamma)$; high-cardinality warning if $k$ is nearly unique \\
-$e\code{.sum()}$, $e\code{.mean()}$ & the column of $e$ & $e$ expects \code{numeric}; nullable-aggregation warning if the column has blanks \\
+\code{"}$s$\code{"} & under a column or \code{numeric} expectation, the column $\Phi(s)$, or $\unk$ if $s \notin \Phi$; otherwise \code{name}$(\Phi)$ & unknown-column error if $\Phi$ is non-empty and $s \notin \Phi$ \\
+$\square$ & $\unk$ & the parent's expectation is shown in the inspector \\
+$e\code{[}a\code{]}$ & the column of $\Phi_e$ that $a$ names, or $\unk$ if $a$ is not a literal naming one & $e$ expects $\unk$; $a$ is visited in $\Phi_e$ and expects the parent's expectation if it is a column or \code{numeric}, otherwise \code{name}$(\Phi_e)$; $e\code{[}a\code{]}$ itself is checked against $\unk$, so when the parent expects a column or \code{numeric}, a bad pick is marked once, on $a$; not-a-frame error if $e$ is known and not a frame \\
+$e\code{.groupby(}k\code{)}$ & the frame of $e$ & $e$ expects $\unk$; $k$ is visited in $\Phi_e$ and expects \code{name}$(\Phi_e)$ when $e$ is a frame, $\unk$ otherwise; further arguments expect $\unk$ and are visited in the frame in scope; high-cardinality warning if $k$ is a literal naming a nearly unique column; not-a-frame error if $e$ is known and not a frame \\
+$e\code{.sum()}$, $e\code{.mean()}$ & the column $e$ synthesizes, or $\unk$ if $e$ is not a column & $e$ expects \code{numeric}; arguments expect $\unk$; nullable-aggregation warning if the column has blanks \\
+$e\code{.}m\code{(}\bar{a}\code{)}$, any other $m$ & $\unk$ & $e$ and each argument expect $\unk$, with the arguments visited in the frame in scope \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Errors come from $\mathit{meet}$, from unknown names, and from indexing something that is not a frame. The two warnings come from the observed facts in a column type, which $\mathit{meet}$ ignores. An aggregation over a column with blanks is a warning because pandas will skip the blanks and the script will run, so the problem is a possibly misleading result and not a crash. A grouping key is nearly unique if it is a key or more than 90\% of its values are distinct.
+\begin{figure}[t]
+\small
+\[
+\frac{\Phi(s) = c \qquad \epsilon \in \{\code{numeric}\} \cup C}{\Gamma; \Phi \vdash \code{"}s\code{"} \Leftarrow \epsilon \Rightarrow c}\ \textsc{Str-Col}
+\qquad\qquad
+\frac{\epsilon \notin \{\code{numeric}\} \cup C}{\Gamma; \Phi \vdash \code{"}s\code{"} \Leftarrow \epsilon \Rightarrow \code{name}(\Phi)}\ \textsc{Str-Name}
+\]
+\[
+\frac{s \notin \Phi \qquad \epsilon \in \{\code{numeric}\} \cup C}{\Gamma; \Phi \vdash \code{"}s\code{"} \Leftarrow \epsilon \Rightarrow \unk}\ \textsc{Str-Free}
+\qquad\qquad
+\frac{\Gamma; \Phi \vdash e \Leftarrow \code{numeric} \Rightarrow \sigma}{\Gamma; \Phi \vdash e\code{.sum()} \Leftarrow \epsilon \Rightarrow \mathit{col}(\sigma)}\ \textsc{Sum}
+\]
+\[
+\frac{\Gamma; \Phi \vdash e \Leftarrow \unk \Rightarrow \sigma_e \qquad \Gamma; \mathit{frame}(\sigma_e) \vdash a \Leftarrow \epsilon' \Rightarrow \sigma_a}{\Gamma; \Phi \vdash e\code{[}a\code{]} \Leftarrow \epsilon \Rightarrow \mathit{pick}(\mathit{frame}(\sigma_e), a)}\ \textsc{Index}
+\]
+\caption{Five of the checker's rules. $C$ is the set of column types. In \textsc{Index}, $\epsilon' = \epsilon$ if $\epsilon \in \{\code{numeric}\} \cup C$ and $\code{name}(\mathit{frame}(\sigma_e))$ otherwise; $\mathit{frame}(\sigma)$ is $\sigma$ if it is a frame and the empty frame otherwise; $\mathit{pick}(\Phi, a)$ is $\Phi(s)$ if $a$ is a literal \code{"}$s$\code{"} with $s \in \Phi$ and $\unk$ otherwise. $\mathit{col}(\sigma)$ is $\sigma$ if it is a column and $\unk$ otherwise, and \code{.mean()} has the same rule as \code{.sum()}. In all three string rules, if $\Phi$ is non-empty and $s \notin \Phi$, an unknown-column error is added. A statement $x = e$ is checked as $\Gamma; \emptyset \vdash e \Leftarrow \unk \Rightarrow \sigma$ and adds $x : \sigma$ to $\Gamma$. Every judgment adds a mismatch mark when $\mathit{meet}(\epsilon, \sigma)$ is undefined, except that the node of \textsc{Index} is checked against $\unk$. Because an aggregation synthesizes the column it aggregates, \code{df["email"].sum().sum()} is marked on the pick and again on the inner \code{.sum()}. Marks never stop the walk.}
+\label{fig:rules}
+\end{figure}
 
-Completions and hints read the same types. For a grouping key, columns are ranked by a score that checks cardinality first, so a date column whose every value is distinct ranks with identifiers despite its type, and then prefers categoricals, then dates, then columns with few distinct values. For a numeric pick, numeric columns are listed first. When a numeric expectation fails, the hint names the most amount-like numeric column in scope, preferring currencies, then floats, then integers.
+The string literal is the one construct whose typing depends on its expectation. Under a column or \code{numeric} expectation it is checked as a reference to a column of the frame in scope; otherwise it synthesizes \code{name}$(\Phi)$. It has two checking rules and a synthesis rule, and the expectation selects among them (Figure~\ref{fig:rules}).
 
-\sysname departs from Hazel in three ways besides the source of its types. Its editor is free text, so holes are empty positions recovered by the parser and not nodes created by structure edits. Hazel's distinction between synthesis and analysis modes is collapsed into the expected-type field, where the unknown type with the ``no expectation'' provenance stands for synthesis. And $\mathit{meet}$ is a consistency check with a witness and not a lattice operation.
+Errors come from $\mathit{meet}$, from unbound variables and unknown column names, from text the parser skips, and from indexing or grouping something that is not a frame. The two warnings come from the observed facts in a column type, which $\mathit{meet}$ ignores. An aggregation over a column with blanks is a warning because pandas skips the blanks and the script runs, so the risk is a misleading result. A grouping key is nearly unique if it is a key or its distinct values exceed 90\% of its rows. Both aggregations synthesize the type of the column they aggregate, so the mean of an \code{int} column is typed \code{int}. No current rule reads that type, so no mark depends on it.
 
-\subsection{What Is Recomputed When}
-\label{sec:recompute}
+\paragraph{What a clean check guarantees.} Take a complete script, one with no holes, that uses only constructs with typing rules: \code{load}, column picks, \code{groupby}, \code{sum}, and \code{mean}. If it checks with no error marks against the schema derived from a file $F$, then evaluating it on $F$ references only columns that $F$ has and aggregates only columns whose non-blank values are all numbers or booleans. Warnings are allowed, so an aggregation may still skip blanks. The property holds because each detector tests every value in view and the checker passes a numeric expectation through picks and grouping to the column it reaches. We test it by enumerating 1,440 scripts over every column name in the files used in this paper, plus one name that appears in none, and checking each against nine files, including the repaired quarterly file of Section~\ref{sec:ex-trace}. The guarantee is relative to $F$. It says nothing about the next file, which is what drift attribution re-checks.
 
-Every edit re-parses all cells and re-runs both walks. The derived schema depends only on the selected file, the number of rows in view, and the values the user has chosen to treat as null, so it is cached on those three and recomputed only when one of them changes. The schema panel's traces are cached the same way.
+Completions and hints read the same types. For a grouping key, columns are ranked first by cardinality and then by type, preferring categoricals, then dates, then columns with few distinct values. Because cardinality comes first, a date column whose every value is distinct ranks with the identifiers despite its type. For a numeric pick, columns are ranked like the hint below: currencies, then floats, then integers, then keys and booleans, then non-numeric columns. When a numeric expectation fails, the hint names the most amount-like numeric column in scope, preferring currencies, then floats, then integers, then any other numeric column.
 
-Drift attribution also runs on every edit. It has something to report once the active data differs from the default file (\code{sales.csv} in Section~\ref{sec:example}), because the user has selected another file, fewer rows, or values to treat as null. \sysname first compares the default file's schema with the active one and reports at most one change per column, choosing the most serious of these: the column was removed, its element type changed (including a currency's sign or denomination), it became nullable, or it lost categorical members. Added columns are reported too. It then checks each cell against both schemas and keeps the expressions that gained a mark under the active one. Each such expression is attributed to the column its new mark concerns and to the method of the statement it sits in. The banner in Section~\ref{sec:ex-swap} pairs each column change with the operations it affected. Column changes that affect no operation in the script, such as \code{region} losing APAC, are listed as context.
+\sysname departs from the systems in Section~\ref{sec:background} in four ways besides the source of its types. Its editor is free text, so holes are empty positions the parser recovers, whereas Hazel's editor inserts holes itself to keep every edit state well formed. Synthesis and analysis share one expected-type field, as in Hazel's implementation but not its calculi. $\mathit{meet}$ checks consistency and returns one of its arguments, which is weaker than a lattice meet. Finally, Hazel evaluates a hole to an indeterminate result that later operations carry along. In \sysname, a hole returns the data in scope, and an aggregation over it returns a partial result directly, one empty row per group (Section~\ref{sec:eval}).
 
 \subsection{Evaluating Around Holes}
 \label{sec:eval}
 
-The value walk evaluates the script on the loaded rows and never stops at a hole. Reaching a hole returns the value in scope at that point, which the result pane and inspector use. An aggregation whose column pick is still a hole returns one empty row per group, with the group names taken from the data in scope, which is why the pane in Section~\ref{sec:example} showed the three regions before any column was chosen. Aggregating a numeric column skips blank cells. Summing a non-numeric column concatenates its values, as pandas does, so that the pane shows what pandas would return. The inspector's previews reuse this walk with a candidate column substituted for the hole, and later cells update as well because bindings carry forward.
+The value walk evaluates the script on the loaded rows and never stops at a hole. Reaching a hole returns the value in scope at that point, which the result pane and inspector use. An aggregation whose column pick is still a hole returns one empty row per group, with the group names taken from the data in scope. This is why the pane in Section~\ref{sec:example} shows the three regions before any column is chosen. Aggregating a numeric column skips blank cells. Summing a non-numeric column concatenates its values, which is what pandas does. The inspector's previews reuse this walk with a candidate column substituted for the hole, and later cells update as well because bindings carry forward.
+
+\subsection{Drift Attribution}
+\label{sec:drift}
+
+Drift attribution runs on every edit. It reports changes only when the active data differs from a baseline file (\code{orders.csv} in Section~\ref{sec:example}). That happens when the user has selected another file, fewer rows, or values to treat as null. \sysname first compares the baseline file's schema with the active one and reports at most one change per column, the most serious one. In decreasing order of severity, a column can be removed, change its element type (including a currency's sign or denomination), become nullable, or lose categorical members. Added columns are reported too. It then checks each notebook cell against both schemas and keeps the expressions that gained a mark under the active one. Each such expression is attributed to the column its new mark concerns and to its statement's outermost method call, such as the \code{.sum()} on the revenue line. An expression whose new mark names no column, such as a not-a-frame error, is not shown. The banner in Section~\ref{sec:ex-swap} pairs each column change with the operations it affected. Column changes that affect no operation in the script, such as the new \code{amount} and \code{currency} columns, are listed as context.
+
+\subsection{What Is Recomputed When}
+\label{sec:recompute}
+
+Every edit re-parses all cells and re-runs both walks. The derived schema depends only on the selected file, the number of rows in view, and the values the user has chosen to treat as null, so it is keyed on those three and recomputed only when one of them changes. The schema panel's traces are cached the same way.
 
 %% ---------------------------------------------------------------------
 \section{Latency}
 \label{sec:latency}
 
-A live editor has to respond within the time scales people perceive. Card et al.~\cite{card} describe about 0.1\,s as the limit for a response to feel immediate and about 1\,s as the limit for keeping a train of thought. For exploratory data analysis, Liu and Heer~\cite{liuheer} found that adding 500\,ms of latency reduced how much of a dataset users explored. Their result compares two latencies and is not a threshold, but it suggests that delays well under a second still matter in this setting.
+A live editor has to respond within the time scales people perceive. Card et al.~\cite{card} give about 0.1\,s as the perceptual processing time constant and about 1\,s as the time for an immediate response. For exploratory data analysis, Liu and Heer~\cite{liuheer} found that adding 500\,ms of latency reduced how much of a dataset users explored. Their result compares two latencies and is not a threshold, but it suggests that delays well under a second still matter in this setting.
 
-We measured each phase of \sysname's core on synthetic files with the same six columns as \code{sales.csv}, with 2\% of amounts left blank. Each phase ran headless under Node on an Apple Silicon laptop, two times to warm up and then 20 times (5 at 100,000 rows). The measurements exclude the Monaco editor and page rendering. Table~\ref{tab:latency} reports medians.
+We measured each phase of \sysname's core on the three-cell script of Section~\ref{sec:example}, over synthetic files with the seven columns of \code{orders.csv} and a next-quarter file with the changes of \code{orders\_q4.csv}. Each phase ran headless on a 2020 13-inch MacBook Pro (Intel Core i5-8257U, 1.4\,GHz) under Node 22 via vite-node. Each was run twice to warm up, then timed 20 times (5 at 100,000 rows). The measurements exclude the Monaco editor and page rendering. We ran the whole benchmark three times, and Table~\ref{tab:latency} reports the median of the three runs' medians.
 
 \begin{table}[t]
 \small
-\caption{Median latency in milliseconds. ``Edit'' is the work done on each keystroke: check, evaluate, and diff marks. ``Edit, uncached'' is what an edit cost before the schema cache described in Section~\ref{sec:recompute}, when each edit also re-derived the schema four times and re-traced every column.}
+\caption{Median latency in milliseconds. ``Edit'' is the work done on each keystroke: check, evaluate, and diff marks. ``Swap'' is switching to the next quarter's file: infer, trace, check, evaluate, and diff, on rows parsed when the editor starts. Each column is timed separately, and the edit is timed after the others, when the code it shares with them is already warm, which is why its median can be below that of evaluation alone.}
 \label{tab:latency}
 \begin{tabular}{rrrrrrrr}
 \toprule
-Rows & Load or swap & Check & Evaluate & Trace (all columns) & Drift & Edit & Edit, uncached \\
+Rows & Load & Check & Evaluate & Trace (all columns) & Drift & Edit & Swap \\
 \midrule
-12 & 0.1 & 0.1 & 0.0 & 0.1 & 0.1 & 0.3 & 0.6 \\
-1,000 & 4.9 & 0.1 & 0.9 & 1.6 & 0.1 & 0.6 & 7.9 \\
-10,000 & 56 & 0.1 & 4.4 & 16 & 0.1 & 5.1 & 88 \\
-100,000 & 647 & 0.1 & 97 & 244 & 0.1 & 105 & 1,198 \\
+12 & 0.1 & 0.1 & 0.0 & 0.1 & 0.1 & 0.2 & 0.4 \\
+1,000 & 5.6 & 0.0 & 0.6 & 1.7 & 0.1 & 0.4 & 4.0 \\
+10,000 & 61 & 0.1 & 3.2 & 19 & 0.1 & 3.3 & 42 \\
+100,000 & 689 & 0.1 & 61 & 279 & 0.1 & 63 & 583 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Checking takes about 0.1\,ms at every size, because the type walk reads only the schema and never the rows. Drift attribution is just as cheap for the same reason. The cost of an edit is almost entirely evaluation, which grows with the number of rows. Up to 10,000 rows an edit takes at most about 5\,ms, and at 100,000 rows it takes about 0.1\,s (143\,ms in the slowest of five runs). Loading or swapping a file pays for full inference once, which takes 56\,ms at 10,000 rows and 0.65\,s at 100,000.
+Checking and drift attribution each take at most 0.1\,ms at every size because both read only the schema and never the rows. The cost of an edit is almost entirely evaluation, which grows with the number of rows. Up to 10,000 rows an edit takes at most about 3\,ms, and at 100,000 rows it takes about 63\,ms (69\,ms in the slowest timed run). Medians at 100,000 rows differed by less than 10\% between the three runs. Loading a file pays for parsing and full inference once, which takes 61\,ms at 10,000 rows and 0.69\,s at 100,000. A swap re-infers the schema from rows already parsed, re-traces every column, and re-runs the script, which takes 42\,ms at 10,000 rows and 0.58\,s at 100,000.
 
-The last column records what an edit cost before the schema cache. The editor re-derived the schema four times per keystroke, once for each part of the interface that read it, and re-traced every column. That reached 1.2\,s at 100,000 rows, and the measurement is how the problem was found. Because the checker reads only the schema, the remaining costs are evaluation on each edit and inference on each swap. Incremental type checking of the kind Porter et al.~\cite{porter} built for Hazel targets the cost of re-checking large programs, which is not where \sysname's time goes. Sampling rows for inference, or evaluating a sample while the user types, would address the costs that remain.
+The remaining costs are evaluation on each edit, and inference and tracing on each swap. An earlier version re-derived the schema several times per keystroke, which cost 1.3\,s per edit at 100,000 rows, until the schema cache of Section~\ref{sec:recompute} removed that work. Incremental type checking of the kind Porter et al.~\cite{porter} built for Hazel targets the cost of re-checking large programs, which is not where \sysname's time goes. Sampling rows for inference, or evaluating a sample while the user types, might reduce the costs that remain.
 
 %% ---------------------------------------------------------------------
 \section{Related Work}
 \label{sec:related}
 
-\paragraph{Hazel and typed holes.} \sysname's checker follows Hazel's. Hazelnut~\cite{hazelnut} gave a bidirectionally typed calculus in which every edit state, including incomplete ones, is well typed. Live evaluation with holes~\cite{hazel} lets a program run around its missing parts, and the marked lambda calculus~\cite{zhao} localizes type errors as marks so that checking continues past them. \sysname borrows the per-expression record, the single rule that adds a mark when $\mathit{meet}$ fails, and the unknown type with provenances. It does not adopt structure editing, and its $\mathit{meet}$ is weaker than Hazel's (Section~\ref{sec:check}).
+\paragraph{Hazel and typed holes.} Section~\ref{sec:background} summarizes the ideas \sysname's checker takes from Hazel~\cite{hazelnut,hazel,zhao}, and Section~\ref{sec:check} lists where it departs from them. The record the checker keeps for each expression follows Hazel's per-term info map.
 
-\paragraph{Lively Typed Tables.} The closest work is Lively Typed Tables~\cite{ltt}, which adds tables and live typing to Hazel. When an expression's static type is incomplete, Hazel evaluates the program, records the values the expression takes on, synthesizes a type from each, and takes their meet. If the observations are inconsistent, no meet exists and the expression keeps its static type. The paper also adds table probes and evaluates expressiveness on the B2T2 benchmark~\cite{typesfortables}, reporting 96 of 142 checks enforced, along with a seven-person user study. Both systems feed types derived from data back to a checker in a live editor. They differ in where those types come from and what they describe. Lively Typed Tables observes runtime values of any expression in a functional language, including values seen at several call sites of one function. \sysname types the columns of loaded files with semantic refinements, such as keys, currencies, categoricals, and nullability, works on free-text pandas-style scripts, and explains and attributes its types. \sysname has no functions, so it never faces the case of several call sites that disagree, which Lively Typed Tables handles and which remains open in general.
+\paragraph{Lively Typed Tables.} The closest work is Lively Typed Tables~\cite{ltt}, which adds tables and live typing to Hazel. When an expression's static type is incomplete, Lively Typed Tables evaluates the program, records the values the expression takes on, synthesizes a type from each, and takes their meet. If the observations are inconsistent, no meet exists and the expression keeps its static type. The paper also adds rich probes, interactive table views of probed values, and a seven-person user study. It evaluates expressiveness on B2T2~\cite{typesfortables}, a benchmark of table operations and errors for comparing table type systems. Live typing raises the enforced B2T2 postconditions from 38 to 96 of 142. \sysname's operations correspond to a few of B2T2's (column selection, grouping, sum, and mean), and it has not been evaluated against the benchmark. Both systems feed types derived from data back to a checker in a live editor. Lively Typed Tables types any expression in a functional language from the values it takes at runtime, including values seen at several call sites of one function. \sysname types each column of a loaded file from the file itself, without running the script, with refinements such as keys, currencies, and nullability. It explains each type with a trace and reports which operations a change in the file affects. In a Hazel program that loads a file, the first approach could type the expressions whose static types remain incomplete, and the second could type the loaded table. The paper's discussion of foreign data proposes keeping data outside the program with snapshot semantics that treat external data as an immutable, versioned value. Drift attribution compares two such versions of a file.
 
-\paragraph{Types from data.} F\# type providers, and the shape inference behind F\# Data~\cite{fsharpdata}, infer a structural type from sample documents, unifying primitive types across samples and making missing fields optional. The type is generated at compile time and then checked like any declared type, and its safety guarantee holds relative to the samples it was inferred from. \sysname's types carry the same kind of guarantee, relative to the file currently loaded. They differ in being re-derived whenever the data changes and in being visible and explained inside the editor.
+\paragraph{Gradual typing.} In gradual typing~\cite{siektaha}, the unknown type marks code with no static type, and Python's \code{Any} plays this role for mypy, as with the \code{Series[Any]} columns of Section~\ref{sec:intro}. \sysname replaces that unknown type with a type derived from the loaded file. The derived type holds for that file and promises nothing about the next one, so it is weaker than a declared static type and more informative than the unknown type. Section~\ref{sec:limits} returns to what such a type should promise.
 
-\paragraph{Notebooks and semantic type detection.} Wrattler~\cite{wrattler} re-evaluates a dependency graph of notebook cells when their inputs change, which gives live results over a notebook's dataflow without types. Sherlock~\cite{sherlock} trains a classifier on hundreds of thousands of labeled columns to predict semantic types. A learned detector would handle columns that \sysname's fixed list misses, but it could not produce a trace of rejected alternatives with a specific value to blame. \sysname gives up that robustness to keep every type explainable and repairable.
+\paragraph{Types from data.} F\# type providers, and the shape inference behind F\# Data~\cite{fsharpdata}, infer a structural type from sample documents, unifying primitive types across samples and making missing fields optional. The type is generated at compile time and then checked like any declared type. Its safety guarantee holds relative to the samples it was inferred from. \sysname's types can be read the same way, relative to the file currently loaded, though we do not state that guarantee formally. Its CSV provider makes columns with missing values nullable or optional and reads units of measure from column headers, close to how \sysname's currency detector reads a column's name. \sysname differs in what it reports about a type: each comes with a trace that names a value behind every rejected alternative and offers a repair, and a change in the file is reported in terms of the script's operations. LearnPADS~\cite{learnpads} infers a description of messy ad hoc data from examples and generates parsing and analysis tools from it. Dot-driven development~\cite{dotdriven} builds data exploration out of member completions generated by type providers, so the types inferred from the data decide what the editor offers next. \sysname's completions also come from types derived from data, and they rank the columns that could fill a hole in a script. Petricek's data exploration environment~\cite{petricek2020} evaluates analyst scripts while they are edited in a text editor and shows previews of the results. It keeps a dependency graph so that an edit reuses earlier results, proves that reuse correct, and type-checks over the same graph using types from type providers. \sysname's result pane gives previews in the same setting. It re-evaluates every cell on each edit without reuse (Section~\ref{sec:recompute}), and it evaluates around holes, so an incomplete script still has a preview.
 
-\paragraph{Table types.} Types for Tables~\cite{typesfortables} introduced B2T2, a benchmark of table operations and errors for comparing table type systems. \sysname covers a small slice of it (selection, grouping, sum, and mean), and reporting that coverage in B2T2's terms would make a direct comparison with Lively Typed Tables possible.
+\paragraph{Data validation.} Production pipelines validate each new batch of data against a schema. Breck et al.~\cite{breck} describe a system that infers an initial schema from data and flags batches that deviate from it. Engineers maintain the schema after that. pandera~\cite{pandera} validates a DataFrame at runtime against a schema that is written by hand or inferred from a sample. These tools report that a batch differs from its schema, without reference to the scripts that read it. Drift attribution starts from the script and reports which of its operations a schema change affects. Analyses for database schema evolution~\cite{meurice} locate the parts of an application that a schema change breaks. Drift attribution asks the same question of an analysis script, with the schema derived from data rather than declared.
+
+\paragraph{Notebooks and semantic type detection.} Wrattler~\cite{wrattler} re-evaluates a dependency graph of notebook cells when their inputs change. Its data store can annotate columns with primitive types and semantic annotations such as addresses or coordinates. \sysname's derived types are the same kind of per-column information, and \sysname also checks the script against them on each edit. Sherlock~\cite{sherlock} trains a classifier on hundreds of thousands of labeled columns to predict semantic types. A learned detector would handle columns that \sysname's fixed list misses, but it does not produce a trace of rejected alternatives with a specific value to blame. Such a classifier could sit in \sysname's list as one more detector, with its verdict recorded in the trace like the others.
 
 %% ---------------------------------------------------------------------
 \section{Limitations and Open Questions}
 \label{sec:limits}
 
-\paragraph{Ambiguous detectors.} When more than one detector would accept a column, the first in order wins and the alternatives are not shown. A column of small integers that repeat is an integer and never a categorical, whatever the user meant. The trace already records every verdict, so showing the user that several types fit and asking which one was intended is a natural extension. It is also the case where a user interface earns its place over an automatic choice.
+\paragraph{Ambiguous detectors.} When more than one detector would accept a column, the first in order wins and the alternatives are not shown. The trace stops at the first detector that accepts (see Failure cases). Running the remaining detectors and showing every type that fits would let the user choose.
 
-\paragraph{Refinements as metadata.} The sign of a currency, the members of a categorical, and nullability are recorded in column types, but no rule uses the first two, and nullability only produces warnings. Summing a currency column that has negative refunds is not flagged. Enforcing refinements through operations would need a real meet over refinements, which the current witness-returning operation does not provide. The currency detector also depends on a fixed list of name fragments and will miss columns whose names fall outside it.
+\paragraph{Refinements as metadata.} The sign of a currency, the members of a categorical, and nullability are recorded in column types. No typing rule uses the first two, so summing a currency column that has negative refunds is not flagged, and nullability produces only warnings. Drift attribution reports a currency's sign or denomination changing, a categorical losing members, and a column becoming nullable. A categorical gaining members and a column ceasing to be nullable are not reported. Enforcing refinements would need a check that respects them in one direction: a \code{key}(\code{int}) column can be used where an \code{int} is expected, but not the reverse. Intersecting refinements, as a greatest lower bound does, would accept both. Intersection is the operation for combining evidence, such as observations from several files (below), not for checking an expectation.
+
+\paragraph{Failure cases.} Some inputs get a type the user would not choose. Neither \code{fare} nor \code{salary} contains a word on the currency list, so a decimal column with either name becomes a \code{float} and not a currency. \emph{Int} comes before \emph{Categorical} in the detector order, so a column of ratings from 1 to 5 written as whole numbers becomes an \code{int}. In the quarterly file of Section~\ref{sec:ex-swap}, \code{amount} becomes \code{Currency[USD]} because USD is the default when a name mentions no currency, although its rows mix dollars, euros, and pounds.
 
 \paragraph{Scope of the language.} Scripts are linear. There are no user-defined functions, so there are no holes inside function bodies and no function called at two places with differently shaped data.
 
-\paragraph{Intended change versus bad rows.} Drift attribution reports a schema change without judging it. A planned change, such as a new region, and an upstream error, such as one malformed row that turns a numeric column into strings, appear in the banner the same way. The \code{score} column in Section~\ref{sec:ex-trace} shows how little it takes. Telling the two apart would need information about how much of the column changed, or about what the user expects to change.
+\paragraph{Intended change versus bad rows.} Drift attribution reports a schema change without judging it. A planned change, such as a new region, and an upstream error, such as the \code{N/A} cells that turned \code{quantity} into a string column (Section~\ref{sec:ex-trace}), appear in the banner the same way. Telling the two apart would need information about how much of the column changed, or about what the user expects to change.
 
 \paragraph{Evaluation.} This paper reports latency and a worked example. It does not measure how often the detectors assign the right type on real data, which a corpus of annotated tables such as GitTables~\cite{gittables} would allow, and it includes no user study.
 
-\paragraph{Evidence across files.} The largest open question concerns what a derived type promises. \sysname derives each schema from the file in view and discards what earlier files showed. In the example, the warning on the revenue line appears when the quarterly file is loaded. If the user then loads a file without blanks, the warning disappears, even though the quarterly file showed that blanks occur. Whether the warning should remain depends on whether the new file replaces the old evidence or adds to it, and the editor has no way to say which. A related problem is that a column with no evidence and a column whose evidence includes blanks need to be kept apart when observations are combined, or a lack of blanks in one place erases blanks seen in another. Answering these questions precisely requires stating what a type derived from data guarantees about data not yet seen. F\# Data's guarantee relative to samples is one starting point. A formal model of \sysname's checker that separates missing evidence from evidence of blanks is in progress and outside the scope of this paper.
-
-%% ---------------------------------------------------------------------
-\section{Conclusion}
-\label{sec:conclusion}
-
-\sysname is a live editor for analysis scripts whose types come from the files the scripts load. Those types drive its completions, marks, result previews, and explanations, and re-checking an unchanged script against a new file lets it report which operations a change in the data affected. The checker follows Hazel's design and reads only the schema, so checking stays cheap as files grow. The main question it leaves open is what a type derived from one file should promise once the next file arrives.
+\paragraph{Evidence across files.} The largest open question concerns what a derived type promises. \sysname derives each schema from the file in view and discards what earlier files showed. In the example, the warning on the units line appears once the user treats \code{N/A} as null in the quarterly file. If the user then loads a file without blank quantities, the warning disappears, even though the quarterly file showed that quantities can be missing. Whether the warning should remain depends on whether the new file replaces the old evidence or adds to it. The editor gives the user no way to say which. Combining files would also have to keep ``no blanks seen'' distinct from ``no evidence about blanks.'' Otherwise a clean file loaded later would erase the blanks an earlier file showed. Answering these questions precisely requires stating what a type derived from data guarantees about data not yet seen. F\# Data's guarantee relative to samples is one starting point. We are developing a formal model of \sysname's checker that separates missing evidence from evidence of blanks.
 
 %% ---------------------------------------------------------------------
 \begin{thebibliography}{99}
@@ -312,6 +336,9 @@ pandera. Union.ai open-source project. Schema-based dataframe validation for pan
 pandas-stubs. Type stubs enabling mypy to check pandas method calls.
 \url{https://github.com/pandas-dev/pandas-stubs}
 
+\bibitem{breck}
+Eric Breck, Neoklis Polyzotis, Sudip Roy, Steven Euijong Whang, and Martin Zinkevich. 2019. Data Validation for Machine Learning. In \emph{Proceedings of the 2nd SysML Conference (SysML 2019)}.
+
 \bibitem{tanimoto}
 Steven L. Tanimoto. 2013. A Perspective on the Evolution of Live Programming. In \emph{1st International Workshop on Live Programming (LIVE 2013)}. IEEE.
 
@@ -321,18 +348,20 @@ Cyrus Omar, Ian Voysey, Michael Hilton, Jonathan Aldrich, and Matthew A. Hammer.
 \bibitem{hazel}
 Cyrus Omar, Ian Voysey, Ravi Chugh, and Matthew A. Hammer. 2019. Live Functional Programming with Typed Holes. \emph{Proc. ACM Program. Lang.} 3, POPL, Article 14.
 
-%% VERIFY author list before submitting.
 \bibitem{zhao}
-Eric Zhao, Raef Maroof, Anand Dukkipati, Andrew Blinn, Zhiyi Pan, and Cyrus Omar. 2024. Total Type Error Localization and Recovery with Holes. \emph{Proc. ACM Program. Lang.} 8, POPL. \url{https://doi.org/10.1145/3632910}
+Eric Zhao, Raef Maroof, Anand Dukkipati, Andrew Blinn, Zhiyi Pan, and Cyrus Omar. 2024. Total Type Error Localization and Recovery with Holes. \emph{Proc. ACM Program. Lang.} 8, POPL, Article 68. \url{https://doi.org/10.1145/3632910}
 
 \bibitem{siektaha}
 Jeremy G. Siek and Walid Taha. 2006. Gradual Typing for Functional Languages. In \emph{Scheme and Functional Programming Workshop}.
 
 \bibitem{ltt}
-Alexander Bandukwala and Cyrus Omar. 2026. Interactive Data Analysis with Lively Typed Tables. \emph{Proc. ACM Program. Lang.} (OOPSLA 2026).
+Alexander Bandukwala and Cyrus Omar. 2026. Interactive Data Analysis with Lively Typed Tables. \emph{Proc. ACM Program. Lang.} 10, OOPSLA2, Article 369. \url{https://doi.org/10.1145/3839501}
 
 \bibitem{fsharpdata}
 Tomas Petricek, Gustavo Guerra, and Don Syme. 2016. Types from Data: Making Structured Data First-Class Citizens in F\#. In \emph{Proceedings of the 37th ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI 2016)}.
+
+\bibitem{dotdriven}
+Tomas Petricek. 2017. Data Exploration through Dot-driven Development. In \emph{31st European Conference on Object-Oriented Programming (ECOOP 2017)}. LIPIcs 74, 21:1--21:27. \url{https://doi.org/10.4230/LIPIcs.ECOOP.2017.21}
 
 \bibitem{wrattler}
 Tomas Petricek, James Geddes, and Charles Sutton. 2018. Wrattler: Reproducible, Live and Polyglot Notebooks. In \emph{10th USENIX Workshop on the Theory and Practice of Provenance (TaPP 2018)}.
@@ -352,9 +381,23 @@ Stuart K. Card, George G. Robertson, and Jock D. Mackinlay. 1991. The Informatio
 \bibitem{liuheer}
 Zhicheng Liu and Jeffrey Heer. 2014. The Effects of Interactive Latency on Exploratory Visual Analysis. \emph{IEEE Transactions on Visualization and Computer Graphics} 20, 12 (2014). \url{https://doi.org/10.1109/TVCG.2014.2346452}
 
-%% VERIFY author list before submitting.
 \bibitem{porter}
-Thomas J. Porter, Marisa Kirisame, Ivan Wei, Pavel Panchekha, and Cyrus Omar. 2025. Incremental Bidirectional Typing via Order Maintenance. \emph{Proc. ACM Program. Lang.} 9, OOPSLA2, Article 339.
+Thomas J. Porter, Marisa Kirisame, Ivan Wei, Pavel Panchekha, and Cyrus Omar. 2025. Incremental Bidirectional Typing via Order Maintenance. \emph{Proc. ACM Program. Lang.} 9, OOPSLA2, Article 339. \url{https://doi.org/10.1145/3763117}
+
+\bibitem{petricek2020}
+Tomas Petricek. 2020. Foundations of a Live Data Exploration Environment. \emph{The Art, Science, and Engineering of Programming} 4, 3, Article 8. \url{https://doi.org/10.22152/programming-journal.org/2020/4/8}
+
+\bibitem{pdchecker}
+Yungyu Zhuang and Ming-Yang Lu. 2022. Enabling Type Checking on Columns in Data Frame Libraries by Abstract Interpretation. \emph{IEEE Access} 10, 14418--14428. \url{https://doi.org/10.1109/ACCESS.2022.3146287}
+
+\bibitem{meurice}
+Loup Meurice, Csaba Nagy, and Anthony Cleve. 2016. Detecting and Preventing Program Inconsistencies under Database Schema Evolution. In \emph{2016 IEEE International Conference on Software Quality, Reliability and Security (QRS 2016)}. 262--273. \url{https://doi.org/10.1109/QRS.2016.38}
+
+\bibitem{liquid}
+Patrick M. Rondon, Ming Kawaguchi, and Ranjit Jhala. 2008. Liquid Types. In \emph{Proceedings of the 29th ACM SIGPLAN Conference on Programming Language Design and Implementation (PLDI 2008)}. 159--169.
+
+\bibitem{learnpads}
+Kathleen Fisher, David Walker, Kenny Q. Zhu, and Peter White. 2008. From Dirt to Shovels: Fully Automatic Tool Generation from Ad Hoc Data. In \emph{Proceedings of the 35th ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL 2008)}. \url{https://doi.org/10.1145/1328438.1328488}
 
 \end{thebibliography}
 

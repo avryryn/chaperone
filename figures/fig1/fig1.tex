@@ -1,0 +1,35 @@
+% Figure 1. \input from notes/writing-sample.tex (needs subcaption + amsmath).
+% Panels: figures/fig1/capture.mjs; data: figures/fig1/gen-orders.mjs.
+% Every panel uses one scale so the UI text is the same size throughout.
+\newcommand{\figpanel}[1]{\includegraphics[scale=0.124]{../figures/fig1/#1}}
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[c]{0.63\linewidth}
+    \centering\figpanel{a-hole.png}
+    \caption{The column pick is a hole. The inspector ranks columns for \code{.sum()}, and the result pane already has one row per region.}
+    \label{fig:overview-hole}
+  \end{subfigure}%
+  \hfill$\xrightarrow{\text{hover}}$\hfill
+  \begin{subfigure}[c]{0.26\linewidth}
+    \centering\figpanel{a-preview.png}
+    \caption{Hovering \code{amount\_usd} fills the hole provisionally.}
+    \label{fig:overview-preview}
+  \end{subfigure}
+
+  \vspace{1em}
+  \begin{subfigure}[c]{0.5\linewidth}
+    \centering
+    \figpanel{c1-select.png}\\[2pt]
+    \figpanel{c2-drift.png}
+    \caption{The script is finished and the user selects the next quarter's export, which no longer has \code{amount\_usd} and has \code{N/A} in some \code{quantity} cells. The banner pairs each column change with the operation it broke.}
+    \label{fig:overview-drift}
+  \end{subfigure}%
+  \hfill$\xrightarrow[\text{reasoning}]{\text{Show}}$\hfill
+  \begin{subfigure}[c]{0.37\linewidth}
+    \centering\figpanel{c3-trace.png}
+    \caption{The trace for \code{quantity} names the culprit and offers to treat it as null. Detectors between Key and Int are elided.}
+    \label{fig:overview-trace}
+  \end{subfigure}
+  \caption{\sysname on a revenue script over a 2,000-row orders export.}
+  \label{fig:overview}
+\end{figure}

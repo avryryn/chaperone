@@ -80,6 +80,8 @@ function markKey(m: Mark): string {
       return `nullable-aggregation:${m.column}`;
     case "free-column":
       return `free-column:${m.name}`;
+    case "unbound-name":
+      return `unbound-name:${m.name}`;
     case "high-cardinality-key":
       return `high-cardinality-key:${m.column}`;
     default:

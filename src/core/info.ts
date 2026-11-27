@@ -11,6 +11,7 @@ import type { SchemaType, FrameType } from "./schema";
 export type Mark =
   | { kind: "expectation-mismatch"; ana: SchemaType; syn: SchemaType; hint?: string }
   | { kind: "free-column"; name: string }
+  | { kind: "unbound-name"; name: string }
   | { kind: "not-a-frame" }
   | { kind: "nullable-aggregation"; column: string | null; nulls: number }
   // Grouping by a near-unique column (one group per row). A Warning, so the

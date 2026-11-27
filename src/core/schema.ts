@@ -31,6 +31,7 @@ export interface ColumnType {
   nulls: number; // count of null cells in the sample (for "skips N nulls")
   cardinality: number; // distinct count in the sample
   rows: number; // sample size (for cardinality ratios)
+  nullOverrides?: Set<string>; // "treat as null" values, so eval's .sum() skips what inference skipped
 }
 
 /** A whole DataFrame schema = ordered named columns. The "context" Γ. */

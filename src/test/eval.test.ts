@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadCSV, parseCSV } from "../core/infer";
+import { inferFrame, loadCSV, parseCSV } from "../core/infer";
 import { parse } from "../core/parse";
 import { evalProgram, type Value } from "../core/eval";
 
@@ -141,5 +141,20 @@ describe("the type-error beat — non-numeric .sum() shows the garbage", () => {
     const na = v.perGroup.get("NA");
     expect(typeof na).toBe("string");
     expect(na).toContain("@");
+  });
+});
+
+describe("a 'treat as null' coercion reaches .sum()", () => {
+  // Inference skips "n/a" once it's coerced to null; aggregation must too, or
+  // the column types as currency but its group sums to NaN.
+  it("skips the coerced cell, same as inference", () => {
+    const rows = parseCSV("region,amount_usd\nNA,10.00\nEU,n/a\nEU,5.50\nNA,2.25");
+    const schema = inferFrame(rows, new Map([["amount_usd", new Set(["n/a"])]]));
+    expect(schema.columns.get("amount_usd")!.elem.kind).toBe("currency");
+    const data = new Map([["t.csv", { schema, rows }]]);
+    const v = evalProgram(parse(`load("t.csv").groupby("region")["amount_usd"].sum()`), data).last;
+    if (v.kind !== "aggregated") throw new Error("not aggregated");
+    expect(v.perGroup.get("EU")).toBe(5.5);
+    expect(v.perGroup.get("NA")).toBe(12.25);
   });
 });

@@ -127,6 +127,11 @@ describe("bidirectional expectation at the [.] pick feeding .sum()", () => {
       hole.dotLabels.indexOf("customer_email"),
     );
   });
+
+  it("ranks a measure ahead of a key, so order_id is not the top suggestion", () => {
+    expect(hole.dotLabels[0]).toBe("amount_usd");
+    expect(hole.dotLabels.indexOf("amount_usd")).toBeLessThan(hole.dotLabels.indexOf("order_id"));
+  });
 });
 
 describe("the data-swap beat — same code, q4 data", () => {
@@ -145,5 +150,16 @@ describe("the data-swap beat — same code, q4 data", () => {
       .infoOf(a.sum())
       .marks.find((m) => m.kind === "nullable-aggregation");
     expect(warn).toMatchObject({ column: "amount_usd", nulls: 3 });
+  });
+});
+
+describe("an unbound variable gets its own mark, not an unknown-column mark", () => {
+  const a = analyze(`y.sum()`);
+  const v = [...exprNodes(parse(`y.sum()`))].find((n) => n.kind === "var");
+  it("marks y as unbound", () => {
+    const marks = [...a.info.values()].flatMap((i) => i.marks);
+    expect(marks.some((m) => m.kind === "unbound-name" && m.name === "y")).toBe(true);
+    expect(marks.some((m) => m.kind === "free-column")).toBe(false);
+    expect(v).toBeDefined();
   });
 });

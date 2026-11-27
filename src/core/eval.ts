@@ -7,7 +7,7 @@
 // is headless-testable in eval.test.ts, before any UI.
 
 import type { Expr, Program } from "./parse";
-import type { Row } from "./infer";
+import { isNullCell, type Row } from "./infer";
 import type { ColumnType, ElemType, FrameType } from "./schema";
 import { isNumericElem } from "./schema";
 
@@ -200,14 +200,14 @@ function holeAggregate(env: Value, op: "sum" | "mean"): Value {
 }
 
 /** Aggregate one group's cells per the column's element type. Numeric elems sum
- *  (bool → 1/0, blank → skipped); a non-numeric .sum() concatenates (garbage we
+ *  (bool → 1/0, null per inference's isNullCell → skipped); a non-numeric .sum() concatenates (garbage we
  *  WANT visible); non-numeric .mean() is undefined → null. */
 function aggregate(
   cells: string[],
   col: ColumnType,
   op: "sum" | "mean",
 ): number | string | null {
-  const nonBlank = cells.filter((c) => c !== "");
+  const nonBlank = cells.filter((c) => !isNullCell(c, col.nullOverrides));
   if (!isNumericElem(col.elem)) return op === "sum" ? nonBlank.join("") : null;
   if (nonBlank.length === 0) return null;
   const total = nonBlank.reduce((a, c) => a + toNumber(c, col.elem), 0);

@@ -11,6 +11,8 @@ import salesLatamCsv from "./data/sales_latam.csv?raw";
 import salesCorruptCsv from "./data/sales_corrupt.csv?raw";
 import salesStreamCsv from "./data/sales_stream.csv?raw";
 import salesMessyCsv from "./data/sales_messy.csv?raw";
+import ordersCsv from "./data/orders.csv?raw";
+import ordersQ4Csv from "./data/orders_q4.csv?raw";
 import { inferFrame, loadCSV, traceColumn } from "./core/infer";
 import type { SchemaType } from "./core/schema";
 import { diffSchema, diffMarks, attributeFlip, type FlipView } from "./core/drift";
@@ -31,6 +33,8 @@ const DATA = new Map<string, Dataset>([
   ["sales_corrupt.csv", loadCSV(salesCorruptCsv)],
   ["sales_stream.csv", loadCSV(salesStreamCsv)],
   ["sales_messy.csv", loadCSV(salesMessyCsv)],
+  ["orders.csv", loadCSV(ordersCsv)],
+  ["orders_q4.csv", loadCSV(ordersQ4Csv)],
 ]);
 const FILES = [...DATA.keys()];
 
@@ -43,6 +47,9 @@ const coercions = new Map<string, Map<string, Set<string>>>();
 let sampleSize: number | null = null; // rows visible for the ACTIVE file; null = full
 
 const select = document.getElementById("data-source") as HTMLSelectElement;
+// ?baseline=orders.csv&cells=<newline-separated> override the demo (used by
+// figures/fig1/capture.mjs); the default demo is unchanged without them.
+const params = new URLSearchParams(location.search);
 
 /** The active dataset. Inference only depends on the file, the row count, and
  *  the coercions, so it's cached on those and a keystroke reuses it (it used
@@ -70,7 +77,11 @@ function addCoercion(file: string, column: string, value: string): void {
 }
 
 function removeCoercion(file: string, column: string, value: string): void {
-  coercions.get(file)?.get(column)?.delete(value);
+  const byColumn = coercions.get(file);
+  byColumn?.get(column)?.delete(value);
+  // Drop empty entries so "no coercions" reads as no drift from the baseline.
+  if (byColumn?.get(column)?.size === 0) byColumn.delete(column);
+  if (byColumn?.size === 0) coercions.delete(file);
   coercionVersion++;
   notebook.recompute();
 }
@@ -79,7 +90,8 @@ function removeCoercion(file: string, column: string, value: string): void {
 // (no coercions, no truncation). Every filename resolves to the baseline
 // schema on the "before" side, so the diff re-checks the SAME load() against
 // before/after data.
-const BASELINE = "sales.csv";
+const BASELINE = params.get("baseline") ?? "orders.csv";
+select.value = BASELINE;
 const baselineFrames = new Map(FILES.map((f) => [f, DATA.get(BASELINE)!.schema]));
 
 // Every filename resolves to the ACTIVE dataset — that indirection is the data
@@ -94,18 +106,13 @@ const notebook = new Notebook(
   },
 );
 
-// The on-load cells are a showcase, ordered to escalate: a bare load, then two
-// clean aggregations (same shape, reinforcing the pattern — these drive the
-// moving numbers and the drift banner on a data swap), then the two static
-// catches, weakest first — an unknown column (a plain bad reference) before
-// the non-numeric .sum() (the actual typed-hole payoff, so the demo ends on
-// its strongest beat).
-const CELLS = [
-  `df = load("sales.csv")`,
+// The on-load cells are the script of Section 3 of the writing sample: a load,
+// then revenue and units sold by region. Selecting orders_q4.csv shows the
+// drift banner; the other files are earlier demos.
+const CELLS = params.get("cells")?.split("\n") ?? [
+  `df = load("orders.csv")`,
   `revenue = df.groupby("region")["amount_usd"].sum()`,
-  `avg_ticket = df.groupby("region")["amount_usd"].mean()`,
-  `profit = df.groupby("region")["profit"].sum()`,
-  `email_blob = df.groupby("region")["customer_email"].sum()`,
+  `units = df.groupby("region")["quantity"].sum()`,
 ];
 for (const src of CELLS) notebook.addCell(src);
 

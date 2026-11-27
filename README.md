@@ -13,10 +13,11 @@ finish typing. That's value liveness (moving numbers), not just type liveness.
 
 ## The two beats
 
-- **Data-swap.** With `df.groupby("region")["amount_usd"].sum()`, toggle the data
-  source from `sales.csv` to `sales_q4.csv`. The code is untouched, but the live
-  numbers move: APAC vanishes, sums drop where Q4 blanks some amounts, and a drift
-  banner names what changed and which op now warns.
+- **Data-swap.** The app opens on `orders.csv` with a revenue and a units script.
+  Switch the data source to `orders_q4.csv`, the next quarter's export: the code is
+  untouched, `amount_usd` is gone, `amount` and `currency` are new, and some
+  quantities read `N/A`. The drift banner names each column change and the line it
+  broke. (`sales.csv` → `sales_q4.csv` is the older, smaller version of this demo.)
 - **Type error, made concrete.** Type `…["customer_email"].sum()`: a red squiggle
   marks the non-numeric column *and* the result pane shows the actual garbage
   (concatenated emails) at the same time — the static error and its dynamic

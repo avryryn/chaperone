@@ -32,6 +32,9 @@ export interface Stmt {
   name: string | null;
   nameSpan: Span | null;
   rhs: Expr;
+  /** Tokens left on the line after a complete expression. The parser skips
+   *  them but records where they were, so the editor can mark them. */
+  trailing: Span | null;
 }
 
 export interface Program {
@@ -252,9 +255,16 @@ export function parse(src: string): Program {
       advance(); // "="
     }
     const rhs = parseExpr();
-    // Tolerant: drop any trailing junk up to the line break.
+    // Tolerant: skip the rest of the line, but keep the span of whatever
+    // non-blank text was there (tokens or characters the lexer skipped), so the
+    // editor can mark it instead of dropping it silently.
     while (!at("newline") && !at("eof")) advance();
-    return { id: id(), span: [start, rhs.span[1]], name, nameSpan, rhs };
+    const rest = src.slice(rhs.span[1], peek().start);
+    const lead = rest.length - rest.trimStart().length;
+    const trailing: Span | null = rest.trim()
+      ? [rhs.span[1] + lead, rhs.span[1] + rest.trimEnd().length]
+      : null;
+    return { id: id(), span: [start, rhs.span[1]], name, nameSpan, rhs, trailing };
   }
 
   const stmts: Stmt[] = [];

@@ -59,6 +59,9 @@ function attemptRow(col: string, a: DetectorAttempt, rows: Row[]): string {
  *  flagged it first — several rungs (Key, Email, Date, ...) often reject the
  *  same culprit, and this collapses those into a single actionable line. */
 function actionsRow(c: ColumnPanel, rows: Row[]): string {
+  // Only a column that fell through to free text needs repair; otherwise every
+  // typed column would offer to null a valid value (Key rejects any email).
+  if (c.derivation.attempts.find((a) => a.verdict === "winner")?.name !== "string") return "";
   const seen = new Set<string>();
   const lines: string[] = [];
   for (const a of c.derivation.attempts) {

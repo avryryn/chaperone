@@ -78,7 +78,7 @@ export function buildInfoMap(
       }
       case "var": {
         const t = env.get(node.name);
-        const marks: Mark[] = t ? [] : [{ kind: "free-column", name: node.name }];
+        const marks: Mark[] = t ? [] : [{ kind: "unbound-name", name: node.name }];
         return record(node, ana, ctx, t ?? internal, marks);
       }
       case "str": {
@@ -188,15 +188,14 @@ export function buildInfoMap(
     return record(node, ana, ctx, internal);
   }
 
-  /** Rank candidate column names for a hole: numeric-first when the pick must be
-   *  numeric (feeds .sum), otherwise the op's own ranking handled by the caller. */
+  /** Rank candidate column names for a hole: when the pick must be numeric
+   *  (feeds .sum), numeric columns first, measures (currency, float, int) ahead
+   *  of keys and flags, so an ID column is never the top suggestion. */
   function rankForArg(argAna: SchemaType, frame: FrameType): string[] {
     if (argAna.kind === "numeric-column") {
+      const score = (c: ColumnType) => (isNumericElem(c.elem) ? 1 + measureScore(c) : 0);
       return [...frame.columns.entries()]
-        .sort(
-          (a, b) =>
-            Number(isNumericElem(b[1].elem)) - Number(isNumericElem(a[1].elem)),
-        )
+        .sort((a, b) => score(b[1]) - score(a[1]))
         .map(([name]) => name);
     }
     return [...frame.columns.keys()];

@@ -56,7 +56,7 @@ The ordering rule is that refinements come before the types they refine (Key ⊂
 
 The code's own comment says this is "NOT a true lattice glb." It plays meet's role, meaning an error mark appears exactly when it returns null. Recommended wording: a consistency check that returns a witness.
 
-⚠ The LIVE Discussion says "A Currency and a Float meet to a Float." That's wrong twice over. In the code the pair is a mismatch, and returning Float would be a join anyway. The column-against-column case is also never reached through the current rules, because no rule puts a concrete column type in the expected position.
+⚠ The LIVE Discussion says "A Currency and a Float meet to a Float." That's wrong twice over. In the code the pair is a mismatch, and returning Float would be a join anyway. No current rule puts a concrete column or a frame in the expected position (every `go` call in statics.ts passes `synSwitch`, `column-name`, or `numeric-column`). So the column-against-column and frame-against-frame cases of `meet`, and the "under a column expectation" branches of the string-literal and index rules, are unreachable today.
 
 **Rules per construct:**
 - `load(f)`: synthesizes f's frame type, or unknown if the file isn't loaded.
@@ -69,7 +69,7 @@ The code's own comment says this is "NOT a true lattice glb." It plays meet's ro
 - `e[arg]`:
   - The receiver is synthesized.
   - If the parent expects a numeric column or a column, **that expectation is passed down to `arg`**. Otherwise `arg` is checked against `column-name(frame)`.
-  - A hole arg gets ranked completions, numeric columns first when the expectation is numeric.
+  - A hole arg gets ranked completions. Under a numeric expectation: currency > float > int > key/bool > non-numeric (measureScore, same as the hint; changed 2026-11-27).
   - The index node itself carries no mismatch mark, because the arg owns the diagnostic. It gets a `not-a-frame` mark when the receiver is known and isn't a frame.
 - `e.groupby(k)`:
   - k is checked against `column-name(frame)`. A hole k gets completions ranked by `keyScore`.
@@ -106,7 +106,7 @@ The code's own comment says this is "NOT a true lattice glb." It plays meet's ro
   It also reports added columns.
 
   `diffMarks` re-checks the *same* program against the baseline schema and the active one, and returns the nodes that gained marks. `attributeFlip` ties each one to a column and a method, e.g. "amount_usd … → line 7 `.sum()`". The baseline is the original `sales.csv`, so any coercion or truncation of the active file also counts as drift.
-- **Schema caching (added 2026-11-21).** `activeData()` caches the inferred schema on (file, row count, coercion version), and the schema panel re-traces only when that key changes. A keystroke re-runs parse, check, eval and the drift diff. Inference and tracing run only when the data changes (swap, truncation, coercion). Before this, each edit re-inferred the frame 4 times and re-traced every column.
+- **Schema caching (commit 5b3ce46, 2026-11-22).** `activeData()` caches the inferred schema on (file, row count, coercion version), and the schema panel re-traces only when that key changes. A keystroke re-runs parse, check, eval and the drift diff. Inference and tracing run only when the data changes (swap, truncation, coercion). Before this, each edit re-inferred the frame 4 times when the drift banner was active (3 times on the pristine default file, since `updateDrift` only calls `activeData()` then) and re-traced every column. A swap still re-infers and re-traces every column (about 0.9 s at 100k rows).
 
 ## 4. The value walk (`eval.ts`)
 - Pure. It returns the last statement's value plus every hole's captured environment.
@@ -114,11 +114,12 @@ The code's own comment says this is "NOT a true lattice glb." It plays meet's ro
 - `.sum()` with a hole receiver: one empty (⬚) row per group, keys borrowed from the env.
 - Aggregation:
   - Numeric types sum or average non-blank cells, with bool counted as 1/0.
+  - ⚠ As of 2026-11-26, `aggregate` (eval.ts:210) skips only empty cells, not values the user marked "treat as null", so a coerced "n/a" gave NaN. Fixed the same day: `aggregate` now uses the shared `isNullCell` with the column's null overrides (test in eval.test.ts).
   - **Non-numeric `.sum()` concatenates strings**, on purpose, to show the pandas behavior. Non-numeric `.mean()` gives null.
 - The inspector can preview a hovered candidate column by "filling" the hole and re-running the pipeline (the `fills` map). The result panes downstream update too.
 - The type walk and the value walk share one parsed program and one schema, but they are separate functions (`buildInfoMap`, `evalProgram`).
 
-## 5. Latency (bench/latency.ts, re-run 2026-11-21 after schema caching; Node via vite-node, Apple Silicon; excludes Monaco/DOM)
+## 5. Latency (bench/latency.ts, re-run after schema caching, commit 5b3ce46 dated 2026-11-22; Node 22 via vite-node on a 2020 13-inch MacBook Pro, Intel Core i5-8257U 1.4 GHz; excludes Monaco/DOM)
 Synthetic sales.csv-shaped data, 6 columns, 2% blanks in amount_usd. Medians in ms (p95 in the script output):
 
 | rows | load / swap | check | eval | trace (all cols) | drift | keystroke before cache | keystroke now |

@@ -20,7 +20,7 @@ const NULL = ""; // a blank cell is a null
 /** A cell counts as null if it's blank, or the user coerced its exact text to
  *  null (the schema panel's "treat as null" action — value-content-keyed, not
  *  row-keyed, so every cell with that text counts). */
-const isNullCell = (v: string, overrides?: Set<string>): boolean =>
+export const isNullCell = (v: string, overrides?: Set<string>): boolean =>
   v === NULL || (overrides?.has(v) ?? false);
 
 /** A column counts as low-cardinality (categorical) if it has few distinct
@@ -248,6 +248,7 @@ export function inferColumn(
     nulls,
     cardinality: new Set(nonNull).size,
     rows: cells.length,
+    nullOverrides,
   };
 }
 
