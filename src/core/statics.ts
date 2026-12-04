@@ -28,7 +28,12 @@ import {
 } from "./matched";
 import type { Program, Expr } from "./parse";
 
-const EMPTY_FRAME: FrameType = { kind: "frame", columns: new Map() };
+// Two empty frames, told apart by identity. NO_FRAME is the scope at the top of
+// a statement, where no DataFrame is in view, so a string that must be a column
+// is an error. UNKNOWN_FRAME stands in when a receiver's type is unknown (an
+// unknown method, an unbound name), so a pick from it stays silent, as `?` does.
+const NO_FRAME: FrameType = { kind: "frame", columns: new Map() };
+const UNKNOWN_FRAME: FrameType = { kind: "frame", columns: new Map() };
 const NUMERIC: SchemaType = { kind: "numeric-column" };
 const columnName = (from: FrameType): SchemaType => ({ kind: "column-name", from });
 const asFrame = (t: SchemaType): FrameType | null =>
@@ -74,7 +79,8 @@ export function buildInfoMap(
     switch (node.kind) {
       case "load": {
         const f = node.file ? frames.get(node.file) : undefined;
-        return record(node, ana, ctx, f ?? internal);
+        const marks: Mark[] = node.file && !f ? [{ kind: "unknown-file", file: node.file }] : [];
+        return record(node, ana, ctx, f ?? internal, marks);
       }
       case "var": {
         const t = env.get(node.name);
@@ -86,11 +92,13 @@ export function buildInfoMap(
         // expectation it stays a name (no value check); under a column/numeric
         // expectation it resolves to the named column so `meet` can judge it.
         const col = ctx.columns.get(node.value);
-        const extraMarks: Mark[] =
-          col || ctx.columns.size === 0
-            ? []
-            : [{ kind: "free-column", name: node.value }];
         const wantsColumn = ana.kind === "numeric-column" || ana.kind === "column";
+        const extraMarks: Mark[] =
+          col || ctx === UNKNOWN_FRAME
+            ? []
+            : ctx === NO_FRAME
+              ? wantsColumn ? [{ kind: "no-frame", name: node.value }] : []
+              : [{ kind: "free-column", name: node.value }];
         const syn: SchemaType = wantsColumn ? (col ?? internal) : columnName(ctx);
         return record(node, ana, ctx, syn, extraMarks);
       }
@@ -111,7 +119,7 @@ export function buildInfoMap(
   ): SchemaType {
     const recv = go(node.receiver, synSwitch, ctx);
     const frame = asFrame(recv);
-    const fctx = frame ?? EMPTY_FRAME;
+    const fctx = frame ?? UNKNOWN_FRAME;
 
     // Propagate a downstream column constraint (e.g. numeric, from .sum()) into
     // the column-pick; otherwise the pick just expects a column name.
@@ -139,7 +147,7 @@ export function buildInfoMap(
       const recv = go(node.receiver, synSwitch, ctx);
       const { output, ranked } = matchedGroupbyKey(recv);
       const frame = asFrame(recv);
-      const fctx = frame ?? EMPTY_FRAME;
+      const fctx = frame ?? UNKNOWN_FRAME;
       const key = node.args[0];
       if (key) {
         go(key, frame ? columnName(fctx) : synSwitch, fctx);
@@ -216,7 +224,7 @@ export function buildInfoMap(
 
   // process statements in order so later lines see earlier bindings
   for (const stmt of program.stmts) {
-    const syn = go(stmt.rhs, synSwitch, EMPTY_FRAME);
+    const syn = go(stmt.rhs, synSwitch, NO_FRAME);
     if (stmt.name) env.set(stmt.name, syn);
   }
   return info;

@@ -133,7 +133,10 @@ export function evalProgram(
           if (!g) groups.set(k, (g = []));
           g.push(r);
         }
-        return { kind: "grouped", by, groups, schema: recv.schema };
+        // pandas sorts group keys by default. ponytail: string order, so numeric
+        // keys sort as text ("10" < "9"); compare as numbers if that shows up.
+        const sorted = new Map([...groups].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+        return { kind: "grouped", by, groups: sorted, schema: recv.schema };
       }
       if (!key || key.kind === "hole") {
         if (key) holeEnvs.set(key.id, recv);

@@ -82,6 +82,10 @@ function markKey(m: Mark): string {
       return `free-column:${m.name}`;
     case "unbound-name":
       return `unbound-name:${m.name}`;
+    case "no-frame":
+      return `no-frame:${m.name}`;
+    case "unknown-file":
+      return `unknown-file:${m.file}`;
     case "high-cardinality-key":
       return `high-cardinality-key:${m.column}`;
     default:

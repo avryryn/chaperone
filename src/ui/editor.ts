@@ -50,6 +50,10 @@ function markMessage(node: Expr, mark: Mark): string {
       return `"${mark.name}" is not defined.`;
     case "not-a-frame":
       return "Expected a DataFrame here.";
+    case "no-frame":
+      return `No DataFrame to pick "${mark.name}" from. Index one, as in df["${mark.name}"].`;
+    case "unknown-file":
+      return `No file named "${mark.file}" is loaded.`;
     case "nullable-aggregation": {
       const col = mark.column ?? "this column";
       const op = node.kind === "call" ? `.${node.method}()` : "the aggregation";
@@ -128,7 +132,12 @@ export function installProviders(
       // "expects numeric column" too would be the wrong message for the
       // condition. One fault, one message.
       const hardError = bundle.marks.some(
-        (m) => m.kind === "free-column" || m.kind === "unbound-name" || m.kind === "not-a-frame",
+        (m) =>
+          m.kind === "free-column" ||
+          m.kind === "unbound-name" ||
+          m.kind === "not-a-frame" ||
+          m.kind === "no-frame" ||
+          m.kind === "unknown-file",
       );
       const lines: string[] = [];
       if (bundle.synType.kind === "column") {

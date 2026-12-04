@@ -12,6 +12,10 @@ export type Mark =
   | { kind: "expectation-mismatch"; ana: SchemaType; syn: SchemaType; hint?: string }
   | { kind: "free-column"; name: string }
   | { kind: "unbound-name"; name: string }
+  // A string where a column is expected, with no DataFrame in scope to pick it
+  // from, as in `"amount_usd".sum()`.
+  | { kind: "no-frame"; name: string }
+  | { kind: "unknown-file"; file: string }
   | { kind: "not-a-frame" }
   | { kind: "nullable-aggregation"; column: string | null; nulls: number }
   // Grouping by a near-unique column (one group per row). A Warning, so the

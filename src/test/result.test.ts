@@ -94,7 +94,7 @@ describe("the gap-fills-with-numbers beat, end to end", () => {
 describe("other shapes", () => {
   it("a grouped frame renders group sizes", () => {
     const html = render(SETUP + `g = df.groupby("region")`);
-    expect(html).toContain("NA: 4 rows");
+    expect(html).toContain("APAC: 4 rows · EU: 4 · NA: 4"); // sorted, as pandas does
     expect(html).toContain("·");
   });
 
